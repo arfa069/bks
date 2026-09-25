@@ -94,8 +94,52 @@ class BillPageParserTest {
     }
 
     @Test
-    fun usesFirstAmountWhenPageShowsDifferentAmounts() {
-        assertEquals(880L, parse("支付成功\n¥8.80\n¥9.90\n订单 1").single().amountMinor)
+    fun rejectsDifferentAmountsWithoutAnExplicitResultHeading() {
+        assertEquals(
+            BillSyncFailureReason.AmountConflict,
+            parser.parseWithDiagnostics("支付成功\n¥8.80\n¥9.90\n订单 1", FALLBACK_TIME).failureReason
+        )
+        assertEquals(880L, parse("支付成功\n¥8.80\n8.80元\n订单 1").single().amountMinor)
+    }
+
+    @Test
+    fun historicalSuccessMessageDoesNotQualifyPaymentCodePage() {
+        val page = "收付款\n95元\n扫一扫\n向商家付款\n条形码\n二维码\n" +
+            "花呗 优先使用此付款方式 按钮\n" +
+            "消息盒子 测试咖啡店 付款成功￥10.20 2小时前 点击查看全部消息"
+        assertEquals(
+            BillSyncFailureReason.CompletedStatusMissing,
+            parser.parseWithDiagnostics(page, FALLBACK_TIME).failureReason
+        )
+        assertTrue(isNewPaymentFlow("确认付款\n$page"))
+    }
+
+    @Test
+    fun successHeadingWinsOverInterleavedHomepageAmountsAndHistoricalIncome() {
+        val entry = parse(
+            "搜索\n95元\n支付成功￥9.00\n收付款\n回首页\n支付成功\n多云 31℃\n95元\n9.00\n" +
+                "黄金会员\n扫一扫\n卡包\n向商家付款\n条形码\n测试生活超市\n￥9.00\n交易方式\n花呗\n" +
+                "消息盒子 历史收款成功￥18.00 2小时前"
+        ).single()
+        assertEquals(900L, entry.amountMinor)
+        assertEquals("测试生活超市", entry.merchantTitle)
+        assertEquals("支出", entry.transactionKindLabel)
+        assertTrue(!entry.merchantTitleFromFallback)
+    }
+
+    @Test
+    fun rejectsConflictingSuccessHeadingsRatherThanTakingTheFirst() {
+        assertEquals(
+            BillSyncFailureReason.AmountConflict,
+            parser.parseWithDiagnostics("支付成功￥9.00\n支付成功￥95.00\n交易方式\n花呗", FALLBACK_TIME).failureReason
+        )
+    }
+
+    @Test
+    fun combinedSuccessHeadingCanIdentifyMerchantWithoutDuplicateStatusNode() {
+        val entry = parse("支付成功￥9.00\n9.00\n测试生活超市\n￥9.00\n交易方式\n花呗").single()
+        assertEquals(900L, entry.amountMinor)
+        assertEquals("测试生活超市", entry.merchantTitle)
     }
 
     @Test
@@ -124,6 +168,7 @@ class BillPageParserTest {
             "交易成功\n¥8.80\n订单 1" to BillSyncFailureReason.DirectionMissing,
             "支付成功\n收款成功\n¥8.80\n订单 1" to BillSyncFailureReason.DirectionConflict,
             "支付成功\n订单 1" to BillSyncFailureReason.AmountMissing,
+            "支付成功\n¥8.80\n¥9.90\n订单 1" to BillSyncFailureReason.AmountConflict,
             "支付成功\n¥8.80" to BillSyncFailureReason.ContextMissing
         )
 

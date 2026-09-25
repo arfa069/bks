@@ -19,6 +19,7 @@ enum class BillSyncFailureReason(val code: String) {
     DirectionMissing("direction_missing"),
     DirectionConflict("direction_conflict"),
     AmountMissing("amount_missing"),
+    AmountConflict("amount_conflict"),
     ContextMissing("context_missing")
 }
 
@@ -44,12 +45,16 @@ class BillPageParser {
         if (REJECTED_STATUS.any(normalizedText::contains)) {
             return BillPageParseResult(emptyList(), BillSyncFailureReason.RejectedStatus)
         }
-        if (COMPLETED_STATUS.none(normalizedText::contains)) {
+        val completedStatuses = lines.mapNotNull { it.completedStatus() }
+        if (completedStatuses.isEmpty()) {
             return BillPageParseResult(emptyList(), BillSyncFailureReason.CompletedStatusMissing)
         }
 
-        val hasInflow = INFLOW_STATUS.any(normalizedText::contains)
-        val hasOutflow = OUTFLOW_STATUS.any(normalizedText::contains)
+        val directionEvidence = completedStatuses + lines.filter { line ->
+            line in INFLOW_STATUS || line in OUTFLOW_STATUS || DIRECTIONAL_AMOUNT_REGEX.matches(line)
+        }
+        val hasInflow = directionEvidence.any { line -> INFLOW_STATUS.any(line::startsWith) }
+        val hasOutflow = directionEvidence.any { line -> OUTFLOW_STATUS.any(line::startsWith) }
         if (!hasInflow && !hasOutflow) {
             return BillPageParseResult(emptyList(), BillSyncFailureReason.DirectionMissing)
         }
@@ -57,19 +62,22 @@ class BillPageParser {
             return BillPageParseResult(emptyList(), BillSyncFailureReason.DirectionConflict)
         }
         val direction = if (hasInflow) PaymentDirection.Inflow else PaymentDirection.Outflow
-        val amount = AMOUNT_REGEX.findAll(normalizedText)
-            .mapNotNull { match -> match.groupValues.drop(1).firstOrNull(String::isNotBlank) }
-            .mapNotNull(::parseAmountMinor)
-            .firstOrNull()
-            ?: return BillPageParseResult(emptyList(), BillSyncFailureReason.AmountMissing)
+        // The result heading states the paid amount, unlike background balances or pre-discount prices.
+        val headingAmounts = lines.filter { it.completedStatus() != null }.flatMap(::currencyAmounts)
+        val amounts = headingAmounts.ifEmpty { currencyAmounts(normalizedText) }.distinct()
+        if (amounts.size != 1) {
+            val reason = if (amounts.isEmpty()) BillSyncFailureReason.AmountMissing else BillSyncFailureReason.AmountConflict
+            return BillPageParseResult(emptyList(), reason)
+        }
+        val amount = amounts.single()
         if (CONTEXT_LABELS.none(normalizedText::contains)) {
             return BillPageParseResult(emptyList(), BillSyncFailureReason.ContextMissing)
         }
 
-        val merchant = extractMerchant(lines)
+        val merchant = extractMerchant(lines, amount)
         val title = merchant ?: FALLBACK_MERCHANT_TITLE
         val kind = when {
-            normalizedText.contains("退款") -> "退款"
+            completedStatuses.any { it.startsWith("退款") } -> "退款"
             direction == PaymentDirection.Inflow -> "收入"
             else -> "支出"
         }
@@ -93,7 +101,7 @@ class BillPageParser {
         )
     }
 
-    private fun extractMerchant(lines: List<String>): String? {
+    private fun extractMerchant(lines: List<String>, amount: Long): String? {
         lines.forEachIndexed { index, line ->
             val inline = MERCHANT_LABELS.firstNotNullOfOrNull { label ->
                 line.takeIf { it.startsWith("$label：") || it.startsWith("$label:") || it.startsWith("$label ") }
@@ -119,15 +127,21 @@ class BillPageParser {
             }
             return header.map(String::normalizeMerchantValue).filter(::isStandaloneMerchantValue).singleOrNull()
         }
-        val completedStatusIndex = lines.indexOfFirst { line ->
-            COMPLETED_STATUS.any { status -> line == status }
-        }
+        val completedStatusIndex = lines.indexOfFirst { it.completedStatus() != null }
         if (completedStatusIndex == -1) return null
-        return lines.asSequence()
+        val resultLines = lines
             .drop(completedStatusIndex + 1)
             .takeWhile { line -> !line.startsWithContextLabel() }
             .map(String::normalizeMerchantValue)
-            .firstOrNull(::isStandaloneMerchantValue)
+        // A mixed accessibility root can interleave homepage text with the result card.
+        val adjacentMerchants = resultLines.zipWithNext().mapNotNull { (title, price) ->
+            title.takeIf {
+                isStandaloneMerchantValue(it) && PLAIN_AMOUNT_REGEX.matches(price) &&
+                    currencyAmounts(price).singleOrNull() == amount
+            }
+        }.distinct()
+        return adjacentMerchants.singleOrNull()
+            ?: resultLines.filter(::isStandaloneMerchantValue).distinct().singleOrNull()
     }
 
     private fun isMerchantValue(value: String): Boolean =
@@ -174,9 +188,19 @@ internal fun String.normalizedLines(): List<String> = lineSequence()
 // A failed/partial read is not evidence that a completed payment has ended.
 internal fun isNewPaymentFlow(pageText: String): Boolean {
     val lines = pageText.normalizedLines()
-    return lines.none { line -> COMPLETED_STATUS.any(line::contains) } &&
+    return lines.none { it.completedStatus() != null } &&
         lines.any { it in PAYMENT_INITIATION_LABELS }
 }
+
+// Historical message summaries containing a success phrase are not current transaction status.
+private fun String.completedStatus(): String? = COMPLETED_STATUS.firstOrNull { status ->
+    this == status || (startsWith(status) && AMOUNT_REGEX.matches(removePrefix(status).trim()))
+}
+
+private fun currencyAmounts(text: String): List<Long> = AMOUNT_REGEX.findAll(text)
+    .mapNotNull { match -> match.groupValues.drop(1).firstOrNull(String::isNotBlank) }
+    .mapNotNull(::parseAmountMinor)
+    .toList()
 
 private fun String.normalizeMerchantValue(): String =
     trim().replace(MERCHANT_WHITESPACE_REGEX, " ")

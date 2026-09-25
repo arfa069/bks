@@ -4,6 +4,7 @@ import com.bks.model.domain.billsync.BillSyncFailureReason
 import com.bks.model.domain.billsync.BillSyncPipeline
 import com.bks.model.domain.billsync.BillSyncResult
 import com.bks.model.domain.ledger.PaymentSource
+import com.bks.model.domain.ledger.CaptureReason
 import com.bks.model.platform.billsync.CaptureWindowTracker
 import com.bks.model.platform.billsync.BillSyncCaptureOutcome
 import com.bks.model.platform.billsync.collectReadableText
@@ -189,7 +190,44 @@ class BillSyncCaptureHandoffTest {
         assertEquals(1, entries.size)
     }
 
-    private fun persistPages(pages: List<Pair<String, Int>>): List<BillSyncResult> {
+    @Test
+    fun scanPaymentRejectsHistoryThenPersistsTheFirstRealSuccessExactlyOnce() {
+        val paymentCodePage = "返回 按钮\n更多 按钮\n搜索框\n收付款\n多云 31℃\n95元\n黄金会员\n" +
+            "扫一扫\n向商家付款\n条形码\n点击可查看付款码数字\n二维码\n" +
+            "花呗 优先使用此付款方式 按钮\n花呗\n" +
+            "消息盒子 测试咖啡店 付款成功￥10.20 2小时前 点击查看全部消息\n收钱 按钮"
+        val success = "支付成功￥9.00\n回首页\n支付成功\n9.00\n测试生活超市\n￥9.00\n交易方式\n花呗\n完成"
+        val persistedAt = mutableListOf<Int>()
+        val entries = persistPages(
+            listOf(paymentCodePage, paymentCodePage, "支付中...", success, success, "", success)
+                .map { it to WINDOW_ID },
+            onPersist = persistedAt::add
+        )
+
+        // Index 3 is the first result read, not a later retry or a bill-detail visit.
+        assertEquals(listOf(3), persistedAt)
+        assertEquals(1, entries.size)
+        val entry = entries.single().createdEntries.single()
+        assertEquals(900L, entry.amountMinor)
+        assertEquals("测试生活超市", entry.merchantTitle)
+        assertFalse(entries.single().merchantMissing)
+    }
+
+    @Test
+    fun directlyOpenedAlipayBillDetailIsCapturedWithoutManualBackfill() {
+        val detail = "全部账单\n返回\n账单详情\n测试生活超市\n支出9元\n交易成功\n" +
+            "2026-09-25 11:35:32\n支付时间\n花呗\n付款方式\n条码支付-测试订单\n商品说明"
+        val entry = persistPages(listOf(detail to WINDOW_ID)).single().createdEntries.single()
+        assertEquals(900L, entry.amountMinor)
+        assertEquals("测试生活超市", entry.merchantTitle)
+        assertEquals(PaymentSource.ALIPAY, entry.source)
+        assertEquals(CaptureReason.ACCESSIBILITY_AUTO, entry.captureReason)
+    }
+
+    private fun persistPages(
+        pages: List<Pair<String, Int>>,
+        onPersist: (Int) -> Unit = {}
+    ): List<BillSyncResult> {
         val tracker = CaptureWindowTracker()
         val pipeline = BillSyncPipeline()
         val persisted = mutableListOf<BillSyncResult>()
@@ -198,7 +236,10 @@ class BillSyncCaptureHandoffTest {
                 capture = SanitizedBillSyncCapture(PAYMENT_PACKAGE, windowId, text),
                 windowTracker = tracker,
                 recognize = { page, source -> pipeline.sync(page, 1_000_000L + index * 60_000L, source) },
-                persist = { result -> result.copy(insertedCount = 1).also(persisted::add) },
+                persist = { result ->
+                    onPersist(index)
+                    result.copy(insertedCount = 1).also(persisted::add)
+                },
                 launch = { block -> runBlocking { block() } }
             )
         }
