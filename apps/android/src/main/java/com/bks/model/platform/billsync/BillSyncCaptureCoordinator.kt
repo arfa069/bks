@@ -4,6 +4,7 @@ package com.bks.model.platform.billsync
 
 import com.bks.model.domain.billsync.BillSyncResult
 import com.bks.model.domain.ledger.PaymentSource
+import com.bks.model.domain.ledger.PendingEntry
 import android.content.Context
 import android.os.Process
 import android.os.SystemClock
@@ -59,6 +60,13 @@ internal class BillSyncCaptureCoordinator(
     private var lastEventAtEpochMillis: Long? = null
     private var lastEventReceivedAtEpochMillis: Long? = null
     private var lastEventPackageName: String? = null
+
+    @Volatile
+    private var insertedListener: (List<PendingEntry>) -> Unit = {}
+
+    fun setInsertedListener(listener: (List<PendingEntry>) -> Unit) {
+        insertedListener = listener
+    }
     @Volatile
     private var automaticBookkeepingEnabled = false
 
@@ -168,6 +176,7 @@ internal class BillSyncCaptureCoordinator(
         callbackTiming: BillSyncAccessibilityCallbackTiming
     ) {
         try {
+            pageReader.observeWindow(event)
             BillSyncCaptureLog.event(event)
             val receipt = event.toReceipt(
                 callbackTiming = callbackTiming,
@@ -444,7 +453,7 @@ internal class BillSyncCaptureCoordinator(
                 recordOutcome(BillSyncCaptureOutcome.Failed("manual_backfill_active"))
                 return
             }
-            if (activePackage != ALIPAY_PACKAGE_NAME) {
+            if (activePackage !in PAYMENT_PACKAGE_NAMES) {
                 BillSyncCaptureLog.ignored("unexpected_package", "package=$activePackage")
                 recordOutcome(BillSyncCaptureOutcome.Failed("unexpected_package"))
                 return
@@ -488,7 +497,8 @@ internal class BillSyncCaptureCoordinator(
                                 }
                         }
                     },
-                    onOutcome = ::recordOutcome
+                    onOutcome = ::recordOutcome,
+                    onInserted = { entries -> insertedListener(entries) }
                 )
                 true
             }
@@ -640,6 +650,7 @@ internal class BillSyncCaptureCoordinator(
 
     @Synchronized
     private fun endCaptureSession(reason: String) {
+        pageReader.resetWindow()
         flushCurrentWave()
         val endingSession = captureSession
         endingSession?.scope?.cancel()
@@ -803,7 +814,7 @@ internal fun shouldCaptureEvent(
     candidatePackage: String?
 ): Boolean {
     if (!captureEnabled || eventType !in CAPTURE_EVENT_TYPES) return false
-    return candidatePackage == ALIPAY_PACKAGE_NAME ||
+    return candidatePackage in PAYMENT_PACKAGE_NAMES ||
         (candidatePackage == null && eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED)
 }
 
@@ -811,6 +822,7 @@ internal const val CAPTURE_SETTLE_MILLIS = 500L
 internal const val MAX_CAPTURE_INTERVAL_MILLIS = 1_000L
 internal const val WAVE_INTERVAL_MILLIS = 1_000L
 internal const val WECHAT_PACKAGE_NAME = "com.tencent.mm"
+internal val PAYMENT_PACKAGE_NAMES = setOf(ALIPAY_PACKAGE_NAME, WECHAT_PACKAGE_NAME)
 
 private val CAPTURE_EVENT_TYPES = setOf(
     AccessibilityEvent.TYPE_VIEW_CLICKED,

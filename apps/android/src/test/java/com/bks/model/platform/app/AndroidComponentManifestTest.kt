@@ -12,7 +12,7 @@ class AndroidComponentManifestTest {
             .resolve("apps/android/src/main/AndroidManifest.xml")
             .readText()
 
-        assertTrue(manifest.contains("com.bks.model.platform.app.BksApplication"))
+        assertTrue(manifest.contains("com.bks.view.app.BksUiApplication"))
         assertTrue(manifest.contains("com.bks.view.app.MainActivity"))
         assertTrue(
             manifest.contains("com.bks.model.platform.billsync.BillSyncAccessibilityService")

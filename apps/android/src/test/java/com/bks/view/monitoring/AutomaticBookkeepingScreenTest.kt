@@ -35,6 +35,18 @@ class AutomaticBookkeepingScreenTest {
     val composeRule = createComposeRule()
 
     @Test
+    fun overlayToggleIsDisabledWhileSaving() {
+        composeRule.setContent {
+            AutomaticBookkeepingScreen(
+                state = AutomaticBookkeepingUiState(confirmationOverlayWriteInProgress = true)
+            )
+        }
+        composeRule.onNodeWithTag("automatic-bookkeeping-confirmation-overlay-toggle")
+            .performScrollTo()
+            .assertIsNotEnabled()
+    }
+
+    @Test
     fun backgroundSettingsShowHonestStatusesRefreshAndDispatchActions() {
         val batteryOptimizationIgnored = mutableStateOf<Boolean?>(null)
         var accessibilitySettingsOpened = false

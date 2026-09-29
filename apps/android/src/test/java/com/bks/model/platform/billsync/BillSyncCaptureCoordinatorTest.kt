@@ -53,6 +53,45 @@ class BillSyncCaptureCoordinatorTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
     @Test
+    fun wechatChatDoesNotPersistButVerifiedPaymentWindowDoesAndReconnectClearsAdmission() = runTest {
+        val parser = com.bks.model.domain.billsync.BillPageParser()
+        val processor = FakeCaptureProcessor(recognized = {
+            parser.parse(it, "2026-09-29 12:00").isNotEmpty()
+        })
+        val paymentRoot = root(
+            pageText = "群聊\n张三\n支付成功\n￥12.34\n商户：测试便利店",
+            packageName = WECHAT_PACKAGE_NAME
+        )
+        val coordinator = coordinator(processor, MutableStateFlow(true), rootsProvider = { listOf(paymentRoot) })
+        fun sendWindow(className: String) {
+            coordinator.onAccessibilityEvent(event(
+                packageName = WECHAT_PACKAGE_NAME,
+                eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                source = paymentRoot
+            ).apply { this.className = className })
+        }
+        try {
+            coordinator.start()
+            coordinator.onServiceConnected()
+            runCurrent()
+            sendWindow("com.tencent.mm.ui.chatting.ChattingUI")
+            runSettledCapture()
+            assertEquals(0, processor.persistAttempts)
+            paymentRoot.text = "支付成功\n￥12.34\n商户：测试便利店"
+            sendWindow("com.tencent.mm.plugin.wallet_core.ui.WalletOrderInfoNewUI")
+            runSettledCapture()
+            assertEquals(1, processor.persistAttempts)
+            assertEquals(setOf(PaymentSource.WECHAT), processor.recognizedPaymentSources.toSet())
+            coordinator.onServiceConnected()
+            coordinator.onAccessibilityEvent(event(packageName = WECHAT_PACKAGE_NAME, source = paymentRoot))
+            runSettledCapture()
+            assertEquals(1, processor.persistAttempts)
+        } finally {
+            coordinator.stop()
+        }
+    }
+
+    @Test
     fun repeatedStartCreatesOneEnabledObserverAndStopCancelsIt() = runTest {
         val enabled = MutableStateFlow(false)
         var collections = 0

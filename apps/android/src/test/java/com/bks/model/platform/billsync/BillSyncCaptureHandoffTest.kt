@@ -26,6 +26,30 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class BillSyncCaptureHandoffTest {
     @Test
+    fun overlayReceivesOnlyActuallyInsertedEntries() {
+        val tracker = CaptureWindowTracker()
+        val recognized = BillSyncPipeline().sync(
+            "支付成功\n￥4.99\n商户：测试商店\n交易时间 2026-09-29 10:00",
+            1_780_000_000_000L,
+            PaymentSource.ALIPAY
+        )
+        val offered = mutableListOf<String>()
+        repeat(2) {
+            handoffSanitizedCapture(
+                capture = capture(),
+                windowTracker = tracker,
+                recognize = { _, _ -> recognized },
+                persist = { result -> result.copy(
+                    insertedCount = 1,
+                    insertedEntries = result.createdEntries
+                ) },
+                launch = { block -> runBlocking { block() } },
+                onInserted = { entries -> offered += entries.map { it.id } }
+            )
+        }
+        assertEquals(listOf(recognized.createdEntries.single().id), offered)
+    }
+    @Test
     fun sanitizedCaptureIsHandedOffOnceAndSuccessfulWindowRemainsSuppressed() {
         val root = node("safe")
         shadowOf(root).addChild(node("password").apply { isPassword = true })

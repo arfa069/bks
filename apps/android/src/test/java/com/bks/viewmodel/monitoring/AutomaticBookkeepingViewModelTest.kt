@@ -21,6 +21,66 @@ import org.junit.Test
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class AutomaticBookkeepingViewModelTest {
     @Test
+    fun overlayWriteBlocksRapidToggleAndRetainsBusyStateWhenOtherSettingChanges() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val overlay = MutableStateFlow(true)
+            val enabled = MutableStateFlow(false)
+            val releaseWrite = CompletableDeferred<Unit>()
+            val writes = mutableListOf<Boolean>()
+            val viewModel = AutomaticBookkeepingViewModel(enabled, overlay, { target ->
+                writes += target
+                releaseWrite.await()
+                overlay.value = target
+            }) { enabled.value = it }
+            advanceUntilIdle()
+            viewModel.setConfirmationOverlayEnabled(false)
+            advanceUntilIdle()
+            viewModel.setEnabled(true)
+            advanceUntilIdle()
+            assertTrue(viewModel.uiState.value.confirmationOverlayWriteInProgress)
+            viewModel.setConfirmationOverlayEnabled(true)
+            advanceUntilIdle()
+            assertEquals(listOf(false), writes)
+            releaseWrite.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(viewModel.uiState.value.confirmationOverlayWriteInProgress)
+            assertFalse(viewModel.uiState.value.confirmationOverlayEnabled)
+            viewModel.setConfirmationOverlayEnabled(true)
+            advanceUntilIdle()
+            assertEquals(listOf(false, true), writes)
+            assertTrue(viewModel.uiState.value.confirmationOverlayEnabled)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun failedOverlayWriteRestoresValueAndAllowsRetry() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val overlay = MutableStateFlow(true)
+            var fail = true
+            val viewModel = AutomaticBookkeepingViewModel(MutableStateFlow(false), overlay, { target ->
+                if (fail) error("write failed")
+                overlay.value = target
+            }) { }
+            advanceUntilIdle()
+            viewModel.setConfirmationOverlayEnabled(false)
+            advanceUntilIdle()
+            assertTrue(viewModel.uiState.value.confirmationOverlayEnabled)
+            assertFalse(viewModel.uiState.value.confirmationOverlayWriteInProgress)
+            assertEquals("保存弹框设置失败，请重试", viewModel.notices.first())
+            fail = false
+            viewModel.setConfirmationOverlayEnabled(false)
+            advanceUntilIdle()
+            assertFalse(viewModel.uiState.value.confirmationOverlayEnabled)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun optimisticTargetBlocksAnotherWriteUntilRoomConfirms() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)

@@ -45,7 +45,11 @@ class BillSyncCaptureProcessor(
             } else {
                 reviewQueuePersistence.insertCapturedEntries(createdEntries)
             }
-            result.copy(createdEntries = createdEntries, insertedCount = insertedEntries.size) to insertedEntries
+            result.copy(
+                createdEntries = createdEntries,
+                insertedCount = insertedEntries.size,
+                insertedEntries = insertedEntries
+            ) to insertedEntries
         }
         // No notification permission, IPC or asynchronous work runs inside the capture lock.
         // A failed handoff must never make a committed capture look like a failed insert.

@@ -15,7 +15,8 @@ data class BillSyncResult(
     val createdEntries: List<PendingEntry>,
     val failureReason: BillSyncFailureReason? = null,
     val insertedCount: Int = 0,
-    val merchantMissing: Boolean = false
+    val merchantMissing: Boolean = false,
+    val insertedEntries: List<PendingEntry> = emptyList()
 )
 
 class BillSyncPipeline(

@@ -136,6 +136,8 @@ internal fun BksAutomaticBookkeepingRoute(
     AutomaticBookkeepingScreen(
         state = AutomaticBookkeepingUiState(
             enabled = state.enabled,
+            confirmationOverlayEnabled = state.confirmationOverlayEnabled,
+            confirmationOverlayWriteInProgress = state.confirmationOverlayWriteInProgress,
             writeInProgress = state.writeInProgress,
             accessibilityAccessGranted = accessibilityAccessGranted,
             accessibilityServiceConnected = accessibilityServiceConnected,
@@ -143,6 +145,7 @@ internal fun BksAutomaticBookkeepingRoute(
             systemNotificationsAllowed = notificationsAllowed
         ),
         onEnabledChange = viewModel::setEnabled,
+        onConfirmationOverlayChange = viewModel::setConfirmationOverlayEnabled,
         onOpenAccessibilitySettings = onOpenAccessibilitySettings,
         onOpenAutoStartSettings = onOpenAutoStartSettings,
         onOpenPowerPolicySettings = onOpenPowerPolicySettings,

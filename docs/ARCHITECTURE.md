@@ -14,6 +14,8 @@ flowchart LR
   Capture --> Dedupe["去重匹配"]
   Dedupe --> Pending["待确认队列 (Pending Entries)"]
   Pending --> Review["待确认/审核界面 (Review Queue)"]
+  Pending --> Overlay["支付页底部确认框"]
+  Overlay --> Ledger
   Review --> Ledger["当前账本 (Room)"]
   Manual["手动录入"] --> Ledger
   Ledger --> Reports["当前账本报表"]
@@ -329,7 +331,7 @@ Session 与传输边界：
 重要边界：
 - 现行判断条件统一记录在[通用交易识别规则](./PAYMENT-RECOGNITION-RULES.md)。
 - Service 排除 BKS 自身，只读取可见、非密码、非可编辑文字，限制 512 节点、24 层和 16 KiB。
-- Service 不点击、不滚动、不启动应用。自动采集不截图、不执行 OCR，候选事件与最终活动根节点只接纳支付宝；验证后的根节点包名映射为支付来源，并继续决定诊断批次是否保存正文。手动补录采用下面的独立会话和读字优先流程。
+- Service 不点击、不滚动、不启动应用。自动采集不截图、不执行 OCR，候选事件与最终活动根节点接纳支付宝和微信；微信还通过 `WechatPaymentWindowGate` 验证同一窗口的原生支付 UI 状态，聊天、未知窗口和通用 WebView 不因包含支付文字而放行，服务会话结束时清除准入状态。验证后的根节点包名映射为支付来源，并继续决定诊断批次是否保存正文。新增候选可通过由 View 层实现的无障碍浮层确认，沿用待确认入账事务。手动补录采用下面的独立会话和读字优先流程。
 
 ### 历史账单补录
 

@@ -509,7 +509,10 @@ private fun rememberBksFeatureOwners(
         )
     )
     val automaticBookkeepingViewModel: AutomaticBookkeepingViewModel = viewModel(
-        factory = automaticBookkeepingFactory(container.preferencesRepository)
+        factory = automaticBookkeepingFactory(
+            container.preferencesRepository,
+            container.confirmationOverlayPreferences
+        )
     )
     val ledgerUiState by ledgerViewModel.uiState.collectAsStateWithLifecycle()
     val reviewQueueState by reviewQueueViewModel.uiState.collectAsStateWithLifecycle()

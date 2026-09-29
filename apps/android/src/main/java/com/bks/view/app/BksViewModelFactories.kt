@@ -154,7 +154,8 @@ internal fun dataAndBackupFactory(
 }
 
 internal fun automaticBookkeepingFactory(
-    repository: PreferencesRepository
+    repository: PreferencesRepository,
+    overlayPreferences: com.bks.model.data.local.settings.LocalConfirmationOverlayPreferences
 ) = object : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -162,6 +163,8 @@ internal fun automaticBookkeepingFactory(
             enabled = repository.userPreferences
                 .map { it.automaticBookkeepingEnabled }
                 .distinctUntilChanged(),
-            persistEnabled = repository::setAutomaticBookkeepingEnabled
+            persistEnabled = repository::setAutomaticBookkeepingEnabled,
+            confirmationOverlayEnabled = overlayPreferences.enabled,
+            persistConfirmationOverlayEnabled = overlayPreferences::setEnabled
         ) as T
 }

@@ -1,6 +1,7 @@
 package com.bks.model.platform.billsync
 
 import com.bks.model.platform.billsync.ALIPAY_PACKAGE_NAME
+import com.bks.model.platform.billsync.WECHAT_PACKAGE_NAME
 import com.bks.model.platform.billsync.CaptureRootSource
 import com.bks.model.platform.billsync.collectReadablePageCapture
 import com.bks.model.platform.billsync.collectReadableText
@@ -72,6 +73,64 @@ class AccessibilityPageReaderTest {
         assertEquals(CaptureRootSource.Event, eventSelection.source)
         assertEquals(0, activeWindowLookups)
     }
+
+    @Test
+    fun wechatRootAndEventsAreEligible() {
+        val root = node(packageName = WECHAT_PACKAGE_NAME, windowId = 9)
+        val selected = selectCaptureRoot(root, 9) { listOf(root) }
+        assertSame(root, selected.root)
+        assertEquals(CaptureRootSource.Active, selected.source)
+        assertTrue(shouldCaptureEvent(true, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, WECHAT_PACKAGE_NAME))
+    }
+
+    @Test
+    fun wechatMultilineChatCannotReachParserEvenWhenReceiptTextIsValid() {
+        val root = node("群聊\n张三\n支付成功\n￥12.34\n商户：测试便利店", WECHAT_PACKAGE_NAME, 9)
+        val reader = AccessibilityPageReader({ listOf(root) }, { 0L })
+        val parser = com.bks.model.domain.billsync.BillPageParser()
+        assertEquals(1, parser.parse(root.collectReadableText(), "2026-09-29 12:00").size)
+        reader.observeWindow(windowEvent("com.tencent.mm.ui.chatting.ChattingUI", 9))
+        assertEquals("", reader.read(root).pageText)
+        assertTrue(parser.parse(reader.read(root).pageText, "2026-09-29 12:00").isEmpty())
+    }
+
+    @Test
+    fun wechatPaymentContextMustMatchWindowAndIsClearedOnNavigationAndReconnect() {
+        val root = node("支付成功\n￥12.34\n商户：测试便利店", WECHAT_PACKAGE_NAME, 9)
+        val reader = AccessibilityPageReader({ listOf(root) }, { 0L })
+        assertEquals("", reader.read(root).pageText)
+        for (className in listOf(
+            "com.tencent.mm.plugin.wallet_core.ui.WalletOrderInfoNewUI",
+            "com.tencent.mm.plugin.mall.ui.MallOrderTransactionInfoUI"
+        )) {
+            reader.observeWindow(windowEvent(className, 9))
+            assertEquals(root.text.toString(), reader.read(root).pageText)
+            assertEquals("", reader.read(node(root.text.toString(), WECHAT_PACKAGE_NAME, 10)).pageText)
+            reader.observeWindow(windowEvent("com.tencent.mm.ui.LauncherUI", 9))
+            assertEquals("", reader.read(root).pageText)
+        }
+        reader.observeWindow(windowEvent("com.tencent.mm.plugin.wallet_core.ui.WalletOrderInfoUI", 9))
+        reader.resetWindow()
+        assertEquals("", reader.read(root).pageText)
+        reader.observeWindow(windowEvent("com.tencent.mm.plugin.webview.ui.tools.WebViewUI", 9))
+        assertEquals("", reader.read(root).pageText)
+    }
+
+    @Test
+    fun wechatEventBubbleDoesNotReplaceActiveChatRoot() {
+        val bubble = node("支付成功\n￥12.34\n商户：测试便利店", WECHAT_PACKAGE_NAME, 9)
+        val chat = node("群聊", WECHAT_PACKAGE_NAME, 9)
+        assertSame(chat, selectCaptureRoot(bubble, 9) { listOf(chat) }.root)
+        assertNull(selectCaptureRoot(bubble, 9) { emptyList() }.root)
+    }
+
+    private fun windowEvent(className: String, windowId: Int): AccessibilityEvent =
+        AccessibilityEvent().apply {
+            eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            packageName = WECHAT_PACKAGE_NAME
+            this.className = className
+            shadowOf(this).setWindowId(windowId)
+        }
 
     @Test
     fun captureRootSelectionFallsBackToMatchingAlipayActiveWindow() {

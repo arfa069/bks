@@ -13,7 +13,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.bks.R
 
-private val BksColors = lightColorScheme(
+internal val BksColors = lightColorScheme(
     primary = Color(0xFF5B5BD6),
     onPrimary = Color.White,
     primaryContainer = Color(0xFFE9E9FF),

@@ -48,6 +48,7 @@ private val AutomaticContentMaxWidth = 880.dp
 fun AutomaticBookkeepingScreen(
     state: AutomaticBookkeepingUiState = AutomaticBookkeepingUiState(),
     onEnabledChange: (Boolean) -> Unit = {},
+    onConfirmationOverlayChange: (Boolean) -> Unit = {},
     onOpenAccessibilitySettings: () -> Unit = {},
     onOpenAutoStartSettings: () -> Unit = {},
     onOpenPowerPolicySettings: () -> Unit = {},
@@ -78,6 +79,15 @@ fun AutomaticBookkeepingScreen(
                 state = state,
                 onEnabledChange = onEnabledChange
             )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("识别后弹出确认框", modifier = Modifier.weight(1f))
+                Switch(
+                    checked = state.confirmationOverlayEnabled,
+                    enabled = !state.confirmationOverlayWriteInProgress,
+                    onCheckedChange = onConfirmationOverlayChange,
+                    modifier = Modifier.testTag("automatic-bookkeeping-confirmation-overlay-toggle")
+                )
+            }
             BackgroundRuntimeSettingsSection(
                 state = state,
                 onOpenAccessibilitySettings = onOpenAccessibilitySettings,

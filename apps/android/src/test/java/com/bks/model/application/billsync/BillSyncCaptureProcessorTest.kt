@@ -139,6 +139,7 @@ class BillSyncCaptureProcessorTest {
 
         assertEquals(1, result.insertedCount)
         val pending = database.pendingEntryDao().listPendingEntries().single()
+        assertEquals(listOf(pending.id), result.insertedEntries.map { it.id })
         assertEquals(PaymentSource.ALIPAY, pending.source)
         assertEquals(CaptureReason.ACCESSIBILITY_AUTO, pending.captureReason)
         assertEquals(ConfidenceState.NEEDS_REVIEW, pending.confidence)

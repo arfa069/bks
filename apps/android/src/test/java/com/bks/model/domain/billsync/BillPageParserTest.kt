@@ -9,6 +9,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BillPageParserTest {
+    @Test
+    fun wechatPaymentResultAndChatSummaryStayDistinct() {
+        val parser = BillPageParser()
+        val payment = parser.parse(
+            "微信支付\n支付成功\n￥12.34\n商户：测试便利店\n交易时间 2026-09-29 12:30",
+            FALLBACK_TIME
+        )
+        assertEquals(1234L, payment.single().amountMinor)
+        assertTrue(parser.parse(
+            "微信支付\n测试便利店 付款成功￥12.34 2小时前\n点击查看消息",
+            FALLBACK_TIME
+        ).isEmpty())
+    }
     private val parser = BillPageParser()
 
     @Test fun detailHeaderMerchantPrecedesAccessibleAmountAndWinsOverPaymentControls() {

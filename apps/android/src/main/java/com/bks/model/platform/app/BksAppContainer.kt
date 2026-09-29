@@ -48,6 +48,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.map
 import com.bks.model.data.local.settings.LocalNotificationPreferences
+import com.bks.model.data.local.settings.LocalConfirmationOverlayPreferences
 import com.bks.model.domain.notifications.NotificationPreferencesRepository
 import com.bks.model.platform.notifications.ReviewNotificationPublisher
 import com.bks.model.platform.notifications.ReviewNotificationRuntime
@@ -68,6 +69,7 @@ internal class BksAppContainer(context: Context) {
     private val database: BksDatabase by lazy { BksDatabaseProvider.get(applicationContext) }
     val ledgerRepository: LedgerRepository by lazy { RoomLedgerRepository(database) }
     val preferencesRepository: PreferencesRepository by lazy { RoomPreferencesRepository(database) }
+    val confirmationOverlayPreferences by lazy { LocalConfirmationOverlayPreferences(applicationContext) }
     val dataBackupRepository: DataBackupRepository by lazy { LocalDataBackupRepository(database) }
     val reviewQueuePersistence: ReviewQueueRepository by lazy {
         RoomReviewQueueRepository(database)

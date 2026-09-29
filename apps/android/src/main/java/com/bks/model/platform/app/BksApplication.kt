@@ -3,6 +3,8 @@ package com.bks.model.platform.app
 import com.bks.model.application.account.AccountCloudSettingsCoordinator
 import com.bks.model.application.account.AccountSessionCoordinator
 import com.bks.model.platform.billsync.BillSyncCaptureCoordinator
+import com.bks.model.platform.billsync.BillReviewOverlayHost
+import com.bks.model.platform.billsync.BillSyncAccessibilityService
 import com.bks.model.data.local.diagnostics.DiagnosticLogs
 import com.bks.model.application.sync.LedgerSyncRuntime
 import android.app.Application
@@ -16,8 +18,10 @@ import com.bks.model.domain.diagnostics.DiagnosticSource
 import com.bks.model.domain.diagnostics.toDiagnosticExceptionDetails
 import com.ven.assists.AssistsCore
 
-class BksApplication : Application() {
+open class BksApplication : Application() {
     internal val appContainer: BksAppContainer by lazy { BksAppContainer(this) }
+
+    open fun createReviewOverlayHost(service: BillSyncAccessibilityService): BillReviewOverlayHost? = null
 
     override fun onCreate() {
         super.onCreate()

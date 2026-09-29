@@ -10,7 +10,7 @@
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application
-        android:name="com.bks.model.platform.app.BksApplication"
+        android:name="com.bks.view.app.BksUiApplication"
         android:allowBackup="false"
         android:usesCleartextTraffic="${allowHttpLedgerSync}"
         android:icon="@mipmap/ic_launcher"

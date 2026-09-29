@@ -3,6 +3,7 @@ package com.bks.model.platform.billsync
 import com.bks.model.domain.billsync.BillSyncResult
 import com.bks.model.domain.billsync.isNewPaymentFlow
 import com.bks.model.domain.ledger.PaymentSource
+import com.bks.model.domain.ledger.PendingEntry
 import kotlinx.coroutines.CancellationException
 
 internal class BillSyncCaptureOperations(
@@ -23,7 +24,8 @@ internal fun handoffSanitizedCapture(
     recognize: (String, PaymentSource) -> BillSyncResult,
     persist: suspend (BillSyncResult) -> BillSyncResult,
     launch: (suspend () -> Unit) -> Unit,
-    onOutcome: (BillSyncCaptureOutcome) -> Unit = {}
+    onOutcome: (BillSyncCaptureOutcome) -> Unit = {},
+    onInserted: (List<PendingEntry>) -> Unit = {}
 ) {
     val recognized = recognize(capture.pageText, paymentSourceForPackage(capture.packageName))
     if (!recognized.recognized) {
@@ -54,6 +56,7 @@ internal fun handoffSanitizedCapture(
         try {
             val result = persist(recognized)
             windowTracker.persistenceSucceeded(capture.packageName, capture.windowId)
+            if (result.insertedEntries.isNotEmpty()) runCatching { onInserted(result.insertedEntries) }
             BillSyncCaptureLog.processed(recognized = true, insertedCount = result.insertedCount)
             notifyCaptureOutcome(
                 onOutcome,

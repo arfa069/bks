@@ -12,6 +12,12 @@ internal class AccessibilityPageReader(
     private val readablePageCollector: (AccessibilityNodeInfo) -> ReadablePageCapture =
         AccessibilityNodeInfo::collectReadablePageCapture
 ) {
+    private val wechatWindowGate = WechatPaymentWindowGate()
+
+    fun observeWindow(event: AccessibilityEvent) = wechatWindowGate.observe(event)
+
+    fun resetWindow() = wechatWindowGate.reset()
+
     fun lookup(
         trigger: CaptureTrigger,
         eventSnapshot: AccessibilityEvent?
@@ -34,7 +40,12 @@ internal class AccessibilityPageReader(
         )
     }
 
-    fun read(root: AccessibilityNodeInfo): ReadablePageCapture = readablePageCollector(root)
+    fun read(root: AccessibilityNodeInfo): ReadablePageCapture =
+        if (root.packageName?.toString() == WECHAT_PACKAGE_NAME && !wechatWindowGate.allows(root.windowId)) {
+            ReadablePageCapture("", 0, false)
+        } else {
+            readablePageCollector(root)
+        }
 }
 
 internal data class TimedCaptureRootLookup(
@@ -60,16 +71,17 @@ internal fun selectCaptureRoot(
     activeRootsProvider: () -> List<AccessibilityNodeInfo>
 ): CaptureRootSelection {
     val matchingEventRoot = eventRoot?.takeIf { root ->
+        // WeChat events may originate from a receipt-shaped chat bubble. Always inspect its active window.
         root.packageName?.toString() == ALIPAY_PACKAGE_NAME &&
             (eventWindowId < 0 || root.windowId == eventWindowId)
     }
     val activeRoots = if (matchingEventRoot == null) activeRootsProvider() else emptyList()
-    val alipayActiveRoots = activeRoots.filter { root ->
-        root.packageName?.toString() == ALIPAY_PACKAGE_NAME
+    val paymentActiveRoots = activeRoots.filter { root ->
+        root.packageName?.toString() in PAYMENT_PACKAGE_NAMES
     }
-    val activeRoot = alipayActiveRoots.firstOrNull { root ->
+    val activeRoot = paymentActiveRoots.firstOrNull { root ->
         eventWindowId >= 0 && root.windowId == eventWindowId
-    } ?: alipayActiveRoots.firstOrNull()
+    } ?: paymentActiveRoots.firstOrNull()
     return CaptureRootSelection(
         activeRoots = activeRoots,
         root = matchingEventRoot ?: activeRoot,

@@ -12,6 +12,7 @@ import kotlinx.coroutines.cancel
 
 class BillSyncAccessibilityService : AssistsService() {
     private val captureCoordinator by lazy { bksAppContainer.billSyncCaptureCoordinator }
+    private var reviewOverlayHost: BillReviewOverlayHost? = null
     private val backfillScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val backfillOcr by lazy { BillBackfillOcr(this) }
     private val backfillRuntime by lazy {
@@ -38,6 +39,9 @@ class BillSyncAccessibilityService : AssistsService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        reviewOverlayHost = (application as com.bks.model.platform.app.BksApplication)
+            .createReviewOverlayHost(this)
+        captureCoordinator.setInsertedListener { entries -> reviewOverlayHost?.offer(entries) }
         captureCoordinator.onServiceConnected()
         backfillRuntime.start()
     }
@@ -46,6 +50,13 @@ class BillSyncAccessibilityService : AssistsService() {
         val callbackEnterAtEpochMillis = System.currentTimeMillis()
         val callbackEnterUptimeMillis = SystemClock.uptimeMillis()
         super.onAccessibilityEvent(event)
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            reviewOverlayHost?.onWindowChanged(
+                event.packageName?.toString(),
+                event.className?.toString() == "com.bks.view.app.MainActivity"
+            )
+        }
         backfillRuntime.pageChanged()
         val superReturnUptimeMillis = SystemClock.uptimeMillis()
         captureCoordinator.onAccessibilityEvent(
@@ -59,12 +70,18 @@ class BillSyncAccessibilityService : AssistsService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        captureCoordinator.setInsertedListener { }
+        reviewOverlayHost?.close()
+        reviewOverlayHost = null
         backfillRuntime.stop()
         captureCoordinator.onUnbind()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        captureCoordinator.setInsertedListener { }
+        reviewOverlayHost?.close()
+        reviewOverlayHost = null
         backfillRuntime.stop()
         backfillScope.cancel()
         captureCoordinator.onServiceDestroyed()
