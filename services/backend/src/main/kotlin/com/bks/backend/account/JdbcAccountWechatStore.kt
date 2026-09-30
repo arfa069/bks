@@ -67,6 +67,8 @@ internal class JdbcAccountWechatStore(
     override fun claimWechatIdentity(identity: StoredWechatIdentity): WechatIdentityClaimResult {
         try {
             connection().use { connection ->
+                val savepoint = if (!connection.autoCommit) connection.setSavepoint() else null
+                try {
                 connection.prepareStatement(
                     """
                     INSERT INTO account_wechat_identities (
@@ -83,6 +85,12 @@ internal class JdbcAccountWechatStore(
                     statement.setLong(7, identity.createdAtMillis)
                     statement.setLong(8, identity.updatedAtMillis)
                     statement.executeUpdate()
+                }
+                } catch (error: SQLException) {
+                    if (savepoint != null) connection.rollback(savepoint)
+                    throw error
+                } finally {
+                    if (savepoint != null) connection.releaseSavepoint(savepoint)
                 }
             }
             return WechatIdentityClaimResult.Claimed
@@ -136,6 +144,22 @@ internal class JdbcAccountWechatStore(
         }
     }
 
+    override fun refreshWechatIdentity(identity: StoredWechatIdentity): Boolean = connection().use { connection ->
+        connection.prepareStatement(
+            "UPDATE account_wechat_identities SET nickname = ?, avatar_url = ?, updated_at_millis = ? " +
+                "WHERE account_id = ? AND app_id = ? AND openid = ? AND created_at_millis = ?"
+        ).use {
+            it.setString(1, identity.nickname)
+            it.setString(2, identity.avatarUrl)
+            it.setLong(3, identity.updatedAtMillis)
+            it.setLong(4, identity.accountId)
+            it.setString(5, identity.appId)
+            it.setString(6, identity.openid)
+            it.setLong(7, identity.createdAtMillis)
+            it.executeUpdate() == 1
+        }
+    }
+
     override fun deleteWechatIdentity(accountId: Long) {
         connection().use { connection ->
             connection.prepareStatement("DELETE FROM account_wechat_identities WHERE account_id = ?").use { statement ->
@@ -150,8 +174,8 @@ internal class JdbcAccountWechatStore(
             connection.prepareStatement(
                 """
                 INSERT INTO account_one_time_tickets (
-                    ticket_hash, ticket_type, account_id, payload_json, expires_at_millis, used_at_millis
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                    ticket_hash, ticket_type, account_id, payload_json, expires_at_millis, used_at_millis, related_account_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """.trimIndent()
             ).use { statement ->
                 statement.setString(1, ticket.ticketHash)
@@ -160,6 +184,7 @@ internal class JdbcAccountWechatStore(
                 statement.setString(4, ticket.payloadJson)
                 statement.setLong(5, ticket.expiresAtMillis)
                 statement.setNullableLong(6, ticket.usedAtMillis)
+                statement.setNullableLong(7, ticket.relatedAccountId)
                 statement.executeUpdate()
             }
         }
@@ -168,7 +193,7 @@ internal class JdbcAccountWechatStore(
     override fun findOneTimeTicket(ticketHash: String): StoredOneTimeTicket? = connection().use { connection ->
         connection.prepareStatement(
             """
-            SELECT ticket_hash, ticket_type, account_id, payload_json, expires_at_millis, used_at_millis
+            SELECT ticket_hash, ticket_type, account_id, payload_json, expires_at_millis, used_at_millis, related_account_id
             FROM account_one_time_tickets
             WHERE ticket_hash = ?
             """.trimIndent()

@@ -19,5 +19,5 @@ internal fun LedgerSyncPushResponseContract.toDomain() =
     LedgerSyncPushResult(results.map { it.toDomain() }, currentCursor)
 
 internal fun LedgerSyncPullResponseContract.toDomain() = LedgerSyncPullResult(
-    records.map { it.toDomain() }, conflicts.map { it.toDomain() }, nextCursor, hasMore
+    records.map { it.toDomain() }, conflicts.map { it.toDomain() }, nextCursor, hasMore, nextConflictCursor, hasMoreConflicts
 )

@@ -25,6 +25,7 @@ import com.bks.model.domain.sync.LedgerSyncEntityType
 import com.bks.model.domain.sync.LedgerSyncMutationResult
 import com.bks.model.domain.sync.LedgerSyncPayload
 import com.bks.api.LedgerSyncEntityTypeContract
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runCurrent
@@ -44,6 +45,61 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class LedgerSyncCoordinatorTest {
+    @Test
+    fun conflictOnlyPagesAdvanceWithoutRecordChanges() = runTest {
+        verifyConflictPages(recovery = false)
+    }
+
+    @Test
+    fun expiredCursorRecoveryDownloadsEveryConflictPage() = runTest {
+        verifyConflictPages(recovery = true)
+    }
+
+    @Test
+    fun incompleteLegacyResponseFailsWithoutMarkingSynchronizationSuccessful() = runTest {
+        localStore.enable("profile-a")
+        val repository = ConflictPagesRepository(stalled = true)
+        val result = LedgerSyncCoordinator(localStore, repository) { "device" }.synchronize("token")
+        assertEquals("SYNC_PAGE_STALLED", (result as LedgerSyncOperationResult.Failure).code)
+        assertEquals(null, localStore.currentState().lastSuccessAtMillis)
+        assertEquals(listOf(""), repository.requestedConflictCursors)
+    }
+
+    private suspend fun verifyConflictPages(recovery: Boolean) {
+        localStore.enable("profile-a")
+        val repository = ConflictPagesRepository(recovery = recovery)
+        assertTrue(LedgerSyncCoordinator(localStore, repository) { "device" }.synchronize("token") is LedgerSyncOperationResult.Success)
+        assertEquals(if (recovery) listOf("", "", "c1") else listOf("", "c1"), repository.requestedConflictCursors)
+        assertEquals(2, localStore.conflicts.first().size)
+        assertEquals(NOW, localStore.currentState().lastSuccessAtMillis)
+    }
+
+    private class ConflictPagesRepository(private val recovery: Boolean = false, private val stalled: Boolean = false) : LedgerSyncRepository {
+        override val available = true
+        override val insecureHttpTestMode = false
+        val requestedConflictCursors = mutableListOf<String?>()
+        override suspend fun initialize(token: String, deviceId: String) =
+            LedgerSyncRemoteResult.Success(LedgerSyncInitializeResult("profile-a", 0, 0))
+        override suspend fun snapshot(token: String, offset: Int) =
+            LedgerSyncRemoteResult.Success(LedgerSyncSnapshotPage(emptyList(), null, 0))
+        override suspend fun push(token: String, deviceId: String, mutations: List<LedgerSyncMutation>) =
+            LedgerSyncRemoteResult.Success(LedgerSyncPushResult(mutations.map {
+                LedgerSyncMutationResult(it.mutationId, true, 1, 0, null)
+            }, 0))
+        override suspend fun pull(token: String, deviceId: String, cursor: Long): LedgerSyncRemoteResult<LedgerSyncPullResult> =
+            pull(token, deviceId, cursor, "")
+        override suspend fun pull(token: String, deviceId: String, cursor: Long, conflictCursor: String?): LedgerSyncRemoteResult<LedgerSyncPullResult> {
+            requestedConflictCursors += conflictCursor
+            if (recovery && requestedConflictCursors.size == 1) return LedgerSyncRemoteResult.Failure("SYNC_CURSOR_EXPIRED", "expired", true)
+            if (stalled) return LedgerSyncRemoteResult.Success(LedgerSyncPullResult(emptyList(), emptyList(), cursor, true))
+            val id = if (conflictCursor == "") "c1" else "c2"
+            val payload = LedgerSyncPayload.LedgerBook("book-a", "Original", NOW)
+            val conflict = com.bks.model.domain.sync.LedgerSyncConflict(id, LedgerSyncEntityType.LEDGER_BOOK, "book-a", 1, false,
+                payload, false, payload.copy(name = id), NOW)
+            return LedgerSyncRemoteResult.Success(LedgerSyncPullResult(emptyList(), listOf(conflict), cursor, id == "c1", id, id == "c1"))
+        }
+        override suspend fun resolve(token: String, conflictId: String, expectedVersion: Long, choice: LedgerSyncConflictChoice): LedgerSyncRemoteResult<LedgerSyncRecord> = error("unused")
+    }
     @get:Rule
     val instantTaskExecutorRule = InstantTaskExecutorRule()
 

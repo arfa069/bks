@@ -19,6 +19,19 @@ internal abstract class JdbcAccountStoreComponent(
 ) {
     protected fun connection(): Connection = context.connection()
 
+    protected fun revokeSensitiveAuthorizations(connection: Connection, accountId: Long) {
+        connection.prepareStatement(
+            "UPDATE accounts SET authorization_version = authorization_version + 1 WHERE account_id = ?"
+        ).use { it.setLong(1, accountId); it.executeUpdate() }
+        connection.prepareStatement(
+            "DELETE FROM account_one_time_tickets WHERE (account_id = ? OR related_account_id = ?) AND used_at_millis IS NULL"
+        ).use { it.setLong(1, accountId); it.setLong(2, accountId); it.executeUpdate() }
+    }
+
+    protected fun authorizationVersion(connection: Connection, accountId: Long): Long? = connection.prepareStatement(
+        "SELECT authorization_version FROM accounts WHERE account_id = ?"
+    ).use { it.setLong(1, accountId); it.executeQuery().use { rows -> if (rows.next()) rows.getLong(1) else null } }
+
     protected fun deleteVerificationCode(
         connection: Connection,
         identifierType: String,
@@ -97,7 +110,7 @@ internal abstract class JdbcAccountStoreComponent(
     protected fun queryOneTimeTicket(connection: Connection, ticketHash: String): StoredOneTimeTicket? {
         return connection.prepareStatement(
             """
-            SELECT ticket_hash, ticket_type, account_id, payload_json, expires_at_millis, used_at_millis
+            SELECT ticket_hash, ticket_type, account_id, payload_json, expires_at_millis, used_at_millis, related_account_id
             FROM account_one_time_tickets
             WHERE ticket_hash = ?
             """.trimIndent()

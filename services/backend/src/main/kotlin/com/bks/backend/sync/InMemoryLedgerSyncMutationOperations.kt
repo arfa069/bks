@@ -51,6 +51,7 @@ internal class InMemoryLedgerSyncMutationOperations(
         mutation: LedgerSyncMutationContract,
         now: Long
     ): LedgerSyncMutationResultContract {
+        checkSyncPayloadSize(mutation.payload?.let { com.bks.api.LedgerSyncJsonContracts.encodePayload(mutation.entityType, it) })
         val key = InMemoryLedgerSyncRecordKey(accountId, mutation.entityType, mutation.entityId)
         val current = records[key]
         val currentVersion = current?.version ?: 0L
@@ -68,6 +69,23 @@ internal class InMemoryLedgerSyncMutationOperations(
         currentVersion: Long,
         now: Long
     ): LedgerSyncMutationResultContract {
+        val existing = conflicts.values.firstOrNull {
+            it.first == accountId && it.second.entityType == mutation.entityType && it.second.entityId == mutation.entityId &&
+                it.second.candidateDeleted == mutation.deleted && it.second.candidatePayload == mutation.payload
+        }
+        if (existing != null) return LedgerSyncMutationResultContract(mutation.mutationId, false, null, null, existing.second.conflictId)
+        val pending = conflicts.values.filter { it.first == accountId }
+        val candidateBytes = mutation.payload?.let {
+            com.bks.api.LedgerSyncJsonContracts.encodePayload(mutation.entityType, it).toByteArray(Charsets.UTF_8).size
+        } ?: 0
+        val totalBytes = pending.sumOf { (_, conflict) ->
+            (conflict.candidatePayload?.let {
+                com.bks.api.LedgerSyncJsonContracts.encodePayload(conflict.entityType, it).toByteArray(Charsets.UTF_8).size
+            } ?: 0) + 512L
+        }
+        if (pending.size >= MAX_SYNC_PENDING_CONFLICTS || totalBytes + candidateBytes + 512 > MAX_SYNC_PENDING_CONFLICT_BYTES) {
+            throw SyncResourceLimitException("SYNC_CONFLICT_QUOTA_EXCEEDED")
+        }
         val conflictId = UUID.randomUUID().toString()
         conflicts[conflictId] = accountId to LedgerSyncConflictContract(
             conflictId = conflictId,
@@ -107,12 +125,15 @@ internal class InMemoryLedgerSyncMutationOperations(
         version: Long,
         deleted: Boolean,
         payload: com.bks.api.LedgerSyncPayloadContract?
-    ): LedgerSyncRecordContract = LedgerSyncRecordContract(
-        entityType = key.entityType,
-        entityId = key.entityId,
-        version = version,
-        revision = nextRevision(),
-        deleted = deleted,
-        payload = payload
-    )
+    ): LedgerSyncRecordContract {
+        checkSyncPayloadSize(payload?.let { com.bks.api.LedgerSyncJsonContracts.encodePayload(key.entityType, it) })
+        return LedgerSyncRecordContract(
+            entityType = key.entityType,
+            entityId = key.entityId,
+            version = version,
+            revision = nextRevision(),
+            deleted = deleted,
+            payload = payload
+        )
+    }
 }

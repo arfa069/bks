@@ -20,6 +20,7 @@ internal class InMemoryAccountState {
     val wechatIdentities = mutableMapOf<Long, StoredWechatIdentity>()
     val profiles = mutableMapOf<Long, StoredAccountProfile>()
     val oneTimeTickets = mutableMapOf<String, StoredOneTimeTicket>()
+    val authorizationVersions = mutableMapOf<Long, Long>()
 }
 
 internal abstract class InMemoryAccountStoreComponent(

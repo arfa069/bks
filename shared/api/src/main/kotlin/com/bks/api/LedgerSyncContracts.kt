@@ -18,6 +18,8 @@ import kotlinx.serialization.json.put
 
 const val LEDGER_SYNC_MAX_BATCH_SIZE = 100
 const val LEDGER_SYNC_MAX_REQUEST_BYTES = 1024 * 1024
+const val LEDGER_SYNC_MAX_ENTITY_BYTES = 16 * 1024
+const val LEDGER_SYNC_MAX_RESPONSE_BYTES = 256 * 1024
 
 enum class LedgerSyncEntityTypeContract {
     CATEGORY,
@@ -150,7 +152,8 @@ data class LedgerSyncPushResponseContract(
 data class LedgerSyncPullRequestContract(
     val deviceId: String,
     val afterCursor: Long,
-    val limit: Int = LEDGER_SYNC_MAX_BATCH_SIZE
+    val limit: Int = LEDGER_SYNC_MAX_BATCH_SIZE,
+    val conflictCursor: String? = null
 )
 
 data class LedgerSyncConflictContract(
@@ -169,7 +172,9 @@ data class LedgerSyncPullResponseContract(
     val records: List<LedgerSyncRecordContract>,
     val conflicts: List<LedgerSyncConflictContract>,
     val nextCursor: Long,
-    val hasMore: Boolean
+    val hasMore: Boolean,
+    val nextConflictCursor: String? = null,
+    val hasMoreConflicts: Boolean = false
 )
 
 data class LedgerSyncResolveConflictRequestContract(
@@ -287,13 +292,15 @@ object LedgerSyncJsonContracts {
             put("deviceId", value.deviceId)
             put("afterCursor", value.afterCursor)
             put("limit", value.limit)
+            value.conflictCursor?.let { put("conflictCursor", it) }
         }.toString()
 
     fun parsePullRequest(body: String): LedgerSyncPullRequestContract = root(body).let {
         LedgerSyncPullRequestContract(
             deviceId = it.requiredString("deviceId"),
             afterCursor = it.requiredLong("afterCursor"),
-            limit = it.requiredInt("limit")
+            limit = it.requiredInt("limit"),
+            conflictCursor = it.optionalString("conflictCursor")
         )
     }
 
@@ -303,6 +310,8 @@ object LedgerSyncJsonContracts {
             put("conflicts", buildJsonArray { value.conflicts.forEach { add(conflictJson(it)) } })
             put("nextCursor", value.nextCursor)
             put("hasMore", value.hasMore)
+            putNullableString("nextConflictCursor", value.nextConflictCursor)
+            put("hasMoreConflicts", value.hasMoreConflicts)
         }.toString()
 
     fun parsePullResponse(body: String): LedgerSyncPullResponseContract = root(body).let {
@@ -310,7 +319,9 @@ object LedgerSyncJsonContracts {
             records = it.requiredArray("records").map(::parseRecord),
             conflicts = it.requiredArray("conflicts").map(::parseConflict),
             nextCursor = it.requiredLong("nextCursor"),
-            hasMore = it.requiredBoolean("hasMore")
+            hasMore = it.requiredBoolean("hasMore"),
+            nextConflictCursor = it.optionalString("nextConflictCursor"),
+            hasMoreConflicts = it["hasMoreConflicts"]?.jsonPrimitive?.content?.toBooleanStrict() ?: false
         )
     }
 

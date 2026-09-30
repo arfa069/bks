@@ -12,7 +12,7 @@ class AccountService(
     emailCodeGenerator: () -> String = { "%06d".format(SecureRandom().nextInt(1_000_000)) },
     tokenGenerator: () -> String = { secureToken() },
     verificationCodeHasher: VerificationCodeHasher = VerificationCodeHasher.random(),
-    clock: MutableClock = MutableClock(),
+    clock: java.time.Clock = java.time.Clock.systemUTC(),
     wechatOAuthClient: WechatOAuthClient = DefaultWechatOAuthClient()
 ) {
     private val context = AccountServiceContext(
@@ -43,7 +43,7 @@ class AccountService(
         password: String,
         deviceId: String = "",
         ipAddress: String = ""
-    ): AccountResult<AccountToken> = wechatService.linkWechatWithPassword(wechatTicket, identifier, password, deviceId, ipAddress)
+    ): AccountResult<AccountToken> = withIdentifierTransaction(identifier) { wechatService.linkWechatWithPassword(wechatTicket, identifier, password, deviceId, ipAddress) }
 
     fun linkWechatWithCode(
         wechatTicket: String,
@@ -51,14 +51,14 @@ class AccountService(
         code: String,
         deviceId: String = "",
         ipAddress: String = ""
-    ): AccountResult<AccountToken> = wechatService.linkWechatWithCode(wechatTicket, identifier, code, deviceId, ipAddress)
+    ): AccountResult<AccountToken> = withIdentifierTransaction(identifier) { wechatService.linkWechatWithCode(wechatTicket, identifier, code, deviceId, ipAddress) }
 
     fun unlinkWechatWithPassword(
         bearerToken: String,
         password: String,
         deviceId: String = "",
         ipAddress: String = ""
-    ): AccountResult<AccountToken> = wechatService.unlinkWechatWithPassword(bearerToken, password, deviceId, ipAddress)
+    ): AccountResult<AccountToken> = withSessionTransaction(bearerToken) { wechatService.unlinkWechatWithPassword(bearerToken, password, deviceId, ipAddress) }
 
     fun unlinkWechatWithCode(
         bearerToken: String,
@@ -66,13 +66,13 @@ class AccountService(
         code: String,
         deviceId: String = "",
         ipAddress: String = ""
-    ): AccountResult<AccountToken> = wechatService.unlinkWechatWithCode(bearerToken, identifier, code, deviceId, ipAddress)
+    ): AccountResult<AccountToken> = withSessionTransaction(bearerToken) { wechatService.unlinkWechatWithCode(bearerToken, identifier, code, deviceId, ipAddress) }
 
     fun prepareMergeWithIdentifierPassword(
         bearerToken: String,
         identifier: String,
         password: String
-    ): AccountResult<com.bks.api.MergePreviewResponseContract> = wechatService.prepareMergeWithIdentifierPassword(bearerToken, identifier, password)
+    ): AccountResult<com.bks.api.MergePreviewResponseContract> = withMergeSourceTransaction(bearerToken, identifier) { wechatService.prepareMergeWithIdentifierPassword(bearerToken, identifier, password) }
 
     fun confirmMerge(
         bearerToken: String,
@@ -97,14 +97,16 @@ class AccountService(
         password: String,
         deviceId: String = "",
         ipAddress: String = ""
-    ): AccountResult<AccountToken> = identifierService.registerIdentifier(identifier, code, password, deviceId, ipAddress)
+    ): AccountResult<AccountToken> = context.store.withAccountTransaction(emptyList()) {
+        identifierService.registerIdentifier(identifier, code, password, deviceId, ipAddress)
+    }
 
     fun loginIdentifier(
         identifier: String,
         password: String,
         deviceId: String = "",
         ipAddress: String = ""
-    ): AccountResult<AccountToken> = identifierService.loginIdentifier(identifier, password, deviceId, ipAddress)
+    ): AccountResult<AccountToken> = withIdentifierTransaction(identifier) { identifierService.loginIdentifier(identifier, password, deviceId, ipAddress) }
 
     fun recoverPasswordByIdentifier(
         identifier: String,
@@ -112,7 +114,7 @@ class AccountService(
         newPassword: String,
         deviceId: String = "",
         ipAddress: String = ""
-    ): AccountResult<AccountToken> = identifierService.recoverPasswordByIdentifier(identifier, code, newPassword, deviceId, ipAddress)
+    ): AccountResult<AccountToken> = withIdentifierTransaction(identifier) { identifierService.recoverPasswordByIdentifier(identifier, code, newPassword, deviceId, ipAddress) }
 
     fun prepareIdentifierLink(
         bearerToken: String,
@@ -120,7 +122,7 @@ class AccountService(
         deviceId: String = "",
         ipAddress: String = "",
         replaceExisting: Boolean = false
-    ): AccountResult<com.bks.api.IdentifierLinkPrepareResponseContract> = identifierService.prepareIdentifierLink(bearerToken, identifier, deviceId, ipAddress, replaceExisting)
+    ): AccountResult<com.bks.api.IdentifierLinkPrepareResponseContract> = withSessionTransaction(bearerToken) { identifierService.prepareIdentifierLink(bearerToken, identifier, deviceId, ipAddress, replaceExisting) }
 
     fun confirmIdentifierLink(
         bearerToken: String,
@@ -129,7 +131,7 @@ class AccountService(
         deviceId: String = "",
         ipAddress: String = "",
         password: String? = null
-    ): AccountResult<AccountToken> = identifierService.confirmIdentifierLink(bearerToken, linkTicket, code, deviceId, ipAddress, password)
+    ): AccountResult<AccountToken> = withSessionTransaction(bearerToken) { identifierService.confirmIdentifierLink(bearerToken, linkTicket, code, deviceId, ipAddress, password) }
 
     fun verifyToken(token: String): AccountResult<AccountToken> = sessionService.verifyToken(token)
 
@@ -163,7 +165,31 @@ class AccountService(
         expectedContextKey: String? = null
     ): AccountResult<StoredVerificationCode> = verificationCodeService.verifyVerificationCode(identifierType, normalizedIdentifier, code, expectedPurpose, expectedContextKey)
 
-    fun advanceTimeBy(millis: Long) = context.clock.advanceBy(millis)
+    fun advanceTimeBy(millis: Long) = (context.clock as? MutableClock
+        ?: error("Only an explicitly injected MutableClock can advance time")).advanceBy(millis)
+    private fun identifierAccountId(identifier: String): Long? = runCatching {
+        val parsed = com.bks.api.AccountIdentifierParser.parse(identifier)
+        context.store.findAccountByIdentifier(parsed.type.name, parsed.normalizedValue)?.accountId
+    }.getOrNull()
+
+    private fun <T> withIdentifierTransaction(identifier: String, action: () -> AccountResult<T>): AccountResult<T> {
+        val accountId = identifierAccountId(identifier)
+        return context.store.withAccountTransaction(listOfNotNull(accountId)) {
+            if (identifierAccountId(identifier) != accountId) AccountResult.Failure(AccountError.LOGIN_FAILED) else action()
+        }
+    }
+
+    private fun <T> withMergeSourceTransaction(token: String, identifier: String, action: () -> AccountResult<T>): AccountResult<T> {
+        val sourceAccountId = identifierAccountId(identifier)
+        return withSessionTransaction(token, sourceAccountId) {
+            if (identifierAccountId(identifier) != sourceAccountId) AccountResult.Failure(AccountError.LOGIN_FAILED) else action()
+        }
+    }
+
+    private fun <T> withSessionTransaction(token: String, additionalAccountId: Long? = null, action: () -> T): T {
+        val accountId = context.store.findSession(hashToken(token))?.accountId
+        return context.store.withAccountTransaction(listOfNotNull(accountId, additionalAccountId), action)
+    }
     companion object {
         const val ACCOUNT_DELETION_COOLING_OFF_MILLIS = 7 * 24 * 60 * 60 * 1_000L
 

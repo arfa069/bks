@@ -33,7 +33,7 @@ internal class AccountServiceContext(
     val emailCodeGenerator: () -> String,
     val tokenGenerator: () -> String,
     val verificationCodeHasher: VerificationCodeHasher,
-    val clock: MutableClock,
+    val clock: java.time.Clock,
     val wechatOAuthClient: WechatOAuthClient
 )
 

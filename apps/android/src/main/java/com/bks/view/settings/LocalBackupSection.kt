@@ -49,6 +49,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 
 private data class PendingRestore(
     val backup: String,
@@ -97,11 +98,7 @@ internal fun LocalBackupSection(
     var pendingRestore by remember { mutableStateOf<PendingRestore?>(null) }
     var showExportPasswordDialog by remember { mutableStateOf(false) }
     var isReadingBackup by remember { mutableStateOf(false) }
-    val dialogEnvironment = BackupDialogEnvironment(
-        context = applicationContext,
-        actions = actions,
-        operationState = operationState
-    )
+    val dialogEnvironment = BackupDialogEnvironment(applicationContext, actions, operationState)
 
     LaunchedEffect(operationState.notice?.id) {
         when (operationState.notice?.operation) {
@@ -117,8 +114,11 @@ internal fun LocalBackupSection(
         if (uri == null) return@rememberLauncherForActivityResult
         isReadingBackup = true
         coroutineScope.launch {
-            val result = runCatching { readBackupFile(context, uri) }
-            isReadingBackup = false
+            val result = try {
+                readBackupResult(context, uri)
+            } finally {
+                isReadingBackup = false
+            }
             result.onSuccess { content ->
                 if (isEncryptedLocalDataBackup(content)) {
                     actions.onClearValidation()
@@ -127,7 +127,7 @@ internal fun LocalBackupSection(
                     snackbarHostState.showSnackbar("所选文件不是受支持的加密备份")
                 }
             }.onFailure {
-                snackbarHostState.showSnackbar("备份文件读取失败")
+                snackbarHostState.showSnackbar(backupReadErrorMessage(it))
             }
         }
     }
@@ -434,12 +434,31 @@ private fun BackupPasswordDialog(
     )
 }
 
-private suspend fun readBackupFile(context: Context, uri: Uri): String =
-    withContext(Dispatchers.IO) {
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            input.bufferedReader(Charsets.UTF_8).readText()
-        } ?: error("Failed to read backup file")
+private suspend fun readBackupResult(context: Context, uri: Uri): Result<String> = try {
+    Result.success(readBackupFile(context, uri))
+} catch (cancellation: CancellationException) {
+    throw cancellation
+} catch (error: Exception) {
+    Result.failure(error)
+}
+
+private suspend fun readBackupFile(context: Context, uri: Uri): String {
+    val cancellation = android.os.CancellationSignal()
+    return readEncryptedBackup(cancelOpen = cancellation::cancel) {
+        val descriptor = context.contentResolver.openAssetFileDescriptor(uri, "r", cancellation)
+            ?: error("Failed to read backup file")
+        try {
+            object : java.io.FilterInputStream(descriptor.createInputStream()) {
+                override fun close() {
+                    try { super.close() } finally { descriptor.close() }
+                }
+            }
+        } catch (error: Throwable) {
+            descriptor.close()
+            throw error
+        }
     }
+}
 
 private suspend fun writeDownloadFile(
     context: Context,

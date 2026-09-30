@@ -31,6 +31,7 @@ enum class AccountError(
     WECHAT_ALREADY_LINKED("此微信已被其他账号绑定"),
     PHONE_ALREADY_LINKED("此手机号已被其他账号绑定"),
     MERGE_BLOCKED("账号合并已被阻止"),
+    SYNC_DATA_LIMIT_EXCEEDED("同步数据超过安全限制；请先解决现有冲突，历史超限记录请联系支持处理"),
     LAST_LOGIN_METHOD_CANNOT_UNLINK("解绑失败：至少需要保留一种登录方式")
 }
 

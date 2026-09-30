@@ -17,6 +17,7 @@ interface AccountIdentifierStore {
     fun findIdentifiersByAccountId(accountId: Long): List<StoredAccountIdentifier>
     fun findIdentifierByValue(identifierType: String, normalizedValue: String): StoredAccountIdentifier?
     fun updatePasswordCredential(credential: StoredPasswordCredential)
+    fun updatePasswordLoginState(expected: StoredPasswordCredential, matched: Boolean, now: Long): AccountResult<Unit>
     fun resetPasswordAndRotateSession(
         credential: StoredPasswordCredential,
         verificationIdentifierType: String,
@@ -90,6 +91,7 @@ interface AccountWechatStore {
     fun findWechatIdentityByAccountId(accountId: Long): StoredWechatIdentity?
     fun claimWechatIdentity(identity: StoredWechatIdentity): WechatIdentityClaimResult
     fun upsertWechatIdentity(identity: StoredWechatIdentity)
+    fun refreshWechatIdentity(identity: StoredWechatIdentity): Boolean
     fun deleteWechatIdentity(accountId: Long)
 
     fun createOneTimeTicket(ticket: StoredOneTimeTicket)
@@ -147,7 +149,14 @@ interface AccountWechatTransactionStore {
     ): AccountResult<AccountToken>
 }
 
+interface AccountAuthorizationStore {
+    fun <T> withAccountTransaction(accountIds: List<Long>, action: () -> T): T
+    fun authorizationVersion(accountId: Long): Long?
+    fun revokeSensitiveAuthorizations(accountId: Long)
+}
+
 interface AccountStore :
+    AccountAuthorizationStore,
     AccountLifecycleStore,
     AccountIdentifierStore,
     AccountProfileStore,

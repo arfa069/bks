@@ -145,7 +145,7 @@ class AccountPersistenceTest {
                 }
             }
 
-            assertEquals(14, appliedMigrationCount)
+            assertEquals(15, appliedMigrationCount)
             assertTrue(accountTableCount >= 9)
         }
     }

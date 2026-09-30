@@ -2,6 +2,7 @@ package com.bks.model.data.local.backup
 
 import com.bks.model.data.security.PassphraseAesGcm
 import com.bks.model.domain.settings.MIN_BACKUP_PASSPHRASE_LENGTH
+import com.bks.model.domain.settings.MAX_LOCAL_BACKUP_BYTES
 import com.bks.model.domain.settings.isEncryptedLocalDataBackup
 import java.util.Base64
 
@@ -13,6 +14,7 @@ internal fun encryptPersistedLocalData(
         "Backup passphrase must be longer than 8 characters"
     }
     val plainText = snapshot.toBytes()
+    require(plainText.size <= MAX_LOCAL_BACKUP_BYTES * 3 / 4 - 128) { "Backup exceeds supported size" }
     val passphraseChars = passphrase.toCharArray()
     return try {
         BACKUP_PREFIX_V5 + Base64.getEncoder().encodeToString(
@@ -28,6 +30,9 @@ internal fun decryptPersistedLocalData(
     passphrase: String
 ): PersistedLocalDataSnapshot {
     require(passphrase.isNotBlank()) { "Backup passphrase is required" }
+    require(backupText.length <= MAX_LOCAL_BACKUP_BYTES && backupText.all { it.code < 128 }) {
+        "Backup exceeds supported size or encoding"
+    }
     val prefix = when {
         backupText.startsWith(BACKUP_PREFIX_V5) -> BACKUP_PREFIX_V5
         backupText.startsWith(BACKUP_PREFIX_V4) -> BACKUP_PREFIX_V4

@@ -21,6 +21,7 @@ class AccountWechatRoutesTest {
         application {
             module(
                 accountService = AccountService(
+            clock = MutableClock(0),
                     wechatOAuthClient = DefaultWechatOAuthClient(appId = "", appSecret = "")
                 )
             )
@@ -40,6 +41,7 @@ class AccountWechatRoutesTest {
     fun testWechatRegisterAndLinkRoutes() = testApplication {
         val fakeClient = FakeWechatOAuthClient(configured = true)
         val service = AccountService(
+            clock = MutableClock(0),
             smsCodeGenerator = { "123456" },
             wechatOAuthClient = fakeClient
         )
@@ -117,6 +119,7 @@ class AccountWechatRoutesTest {
             )
         )
         val service = AccountService(
+            clock = MutableClock(0),
             smsCodeGenerator = { "123456" },
             wechatOAuthClient = fakeClient
         )
@@ -165,6 +168,7 @@ class AccountWechatRoutesTest {
     @Test
     fun testWechatSmsLinkRouteRequiresTicketBoundCode() = testApplication {
         val service = AccountService(
+            clock = MutableClock(0),
             smsCodeGenerator = { "654321" },
             wechatOAuthClient = FakeWechatOAuthClient(configured = true)
         )

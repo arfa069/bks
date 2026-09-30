@@ -34,7 +34,7 @@ internal fun isValidLedgerSyncResolveRequest(conflictId: String, expectedCanonic
 internal fun LedgerSyncMutationContract.isValid(): Boolean {
     if (!hasValidIdentity()) return false
     if (deleted != (payload == null)) return false
-    return payload?.isValidForEntity(entityId) ?: true
+    return payload?.let { it.isValidForEntity(entityId) && it.fitsSyncPayload(entityType) } ?: true
 }
 
 private fun LedgerSyncMutationContract.hasValidIdentity(): Boolean =
@@ -45,14 +45,19 @@ private fun LedgerSyncMutationContract.hasValidIdentity(): Boolean =
         baseVersion >= 0
 
 private fun LedgerSyncPayloadContract.isValidForEntity(entityId: String): Boolean = when (this) {
-    is LedgerSyncPayloadContract.Category -> id == entityId && name.isNotBlank()
-    is LedgerSyncPayloadContract.FundingAccount -> syncId == entityId && label.isNotBlank()
-    is LedgerSyncPayloadContract.LedgerBook -> id == entityId && name.isNotBlank()
-    is LedgerSyncPayloadContract.LedgerEntry ->
-        id == entityId && ledgerBookId.isNotBlank() && amountMinor > 0 &&
-            currency == "CNY" && merchantTitle.isNotBlank()
-    is LedgerSyncPayloadContract.CategorizationRule -> id == entityId && category.isNotBlank()
+    is LedgerSyncPayloadContract.Category -> id == entityId && name.isNotBlank() && name.length <= 256
+    is LedgerSyncPayloadContract.FundingAccount -> syncId == entityId && label.isNotBlank() && label.length <= 256
+    is LedgerSyncPayloadContract.LedgerBook -> id == entityId && name.isNotBlank() && name.length <= 256
+    is LedgerSyncPayloadContract.LedgerEntry -> id == entityId && isValidEntry()
+    is LedgerSyncPayloadContract.CategorizationRule -> id == entityId && isValidRule()
 }
+
+private fun LedgerSyncPayloadContract.LedgerEntry.isValidEntry(): Boolean =
+    ledgerBookId.isNotBlank() && amountMinor > 0 && currency == "CNY" && merchantTitle.isNotBlank() &&
+        merchantTitle.length <= 4096 && (note?.length ?: 0) <= 4096
+
+private fun LedgerSyncPayloadContract.CategorizationRule.isValidRule(): Boolean =
+    category.isNotBlank() && listOf(merchantContains, titleContains, sourceLabel, transactionKind, category).all { it.length <= 4096 }
 
 private const val MAX_SYNC_MUTATION_ID_LENGTH = 64
 private const val MAX_SYNC_ENTITY_ID_LENGTH = 128

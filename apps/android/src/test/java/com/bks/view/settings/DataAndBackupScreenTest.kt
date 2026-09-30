@@ -16,6 +16,11 @@ import com.bks.viewmodel.sync.LedgerSyncEnableMode
 import com.bks.viewmodel.sync.LedgerSyncPreviewUiModel
 import com.bks.viewmodel.sync.LedgerSyncUiState
 import android.net.Uri
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.pm.ProviderInfo
+import android.database.Cursor
+import android.os.ParcelFileDescriptor
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
@@ -51,7 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import androidx.core.app.ActivityOptionsCompat
 import com.bks.api.LedgerSyncPayloadContract
-import java.io.ByteArrayInputStream
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
@@ -59,15 +64,22 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.After
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowContentResolver
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class DataAndBackupScreenTest {
+    private val backupFiles = mutableListOf<File>()
+
+    @After
+    fun deleteBackupFixtures() {
+        backupFiles.forEach { it.delete() }
+    }
     @get:Rule
     val composeRule = createComposeRule()
 
@@ -458,10 +470,19 @@ class DataAndBackupScreenTest {
     private fun setContentWithBackupFile(content: String, screen: @Composable () -> Unit) {
         val context = RuntimeEnvironment.getApplication()
         val uri = Uri.parse("content://test/backup.bak")
-        shadowOf(context.contentResolver).registerInputStream(
-            uri,
-            ByteArrayInputStream(content.toByteArray())
-        )
+        val file = File.createTempFile("backup-test-", ".bak", context.cacheDir).apply { writeText(content) }
+        backupFiles += file
+        val provider = object : ContentProvider() {
+            override fun onCreate() = true
+            override fun getType(uri: Uri) = "application/octet-stream"
+            override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+            override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+            override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        }
+        provider.attachInfo(context, ProviderInfo().apply { authority = "test" })
+        ShadowContentResolver.registerProviderInternal("test", provider)
         val registry = object : ActivityResultRegistry() {
             override fun <I, O> onLaunch(
                 requestCode: Int,

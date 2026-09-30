@@ -58,6 +58,13 @@ internal class JdbcAccountMergeTransaction(
                 return AccountResult.Failure(AccountError.INVALID_REQUEST)
             }
 
+            if (findOneTimeTicketWithConnection(connection, ticketHash) != ticket ||
+                jsonObj["sourceAuthorizationVersion"]?.jsonPrimitive?.longOrNull != authorizationVersion(connection, sourceAccountId) ||
+                jsonObj["targetAuthorizationVersion"]?.jsonPrimitive?.longOrNull != authorizationVersion(connection, targetAccountId)) {
+                connection.rollback()
+                return AccountResult.Failure(AccountError.TICKET_EXPIRED)
+            }
+
             if (lockedAccounts.any { it.deletionRequestedAtMillis != null }) {
                 connection.rollback()
                 return AccountResult.Failure(AccountError.ACCOUNT_DELETION_PENDING)
@@ -214,6 +221,8 @@ internal class JdbcAccountMergeTransaction(
                 stmt.executeUpdate()
             }
 
+            revokeSensitiveAuthorizations(connection, targetAccountId)
+            revokeSensitiveAuthorizations(connection, sourceAccountId)
             connection.commit()
 
             val finalPhone = queryIdentifiersByAccountId(connection, targetAccountId)
@@ -231,6 +240,9 @@ internal class JdbcAccountMergeTransaction(
                     avatarUrl = finalWechat?.avatarUrl
                 )
             )
+        } catch (_: com.bks.backend.sync.SyncResourceLimitException) {
+            connection.rollback()
+            AccountResult.Failure(AccountError.SYNC_DATA_LIMIT_EXCEEDED)
         } catch (error: SQLException) {
             connection.rollback()
             if (error.sqlState == UNIQUE_VIOLATION_SQL_STATE) {
@@ -248,7 +260,7 @@ internal class JdbcAccountMergeTransaction(
 
     private fun findOneTimeTicketWithConnection(connection: Connection, ticketHash: String): StoredOneTimeTicket? {
         return connection.prepareStatement(
-            "SELECT ticket_hash, ticket_type, account_id, payload_json, expires_at_millis, used_at_millis FROM account_one_time_tickets WHERE ticket_hash = ? FOR UPDATE"
+            "SELECT ticket_hash, ticket_type, account_id, payload_json, expires_at_millis, used_at_millis, related_account_id FROM account_one_time_tickets WHERE ticket_hash = ?"
         ).use { stmt ->
             stmt.setString(1, ticketHash)
             stmt.executeQuery().use { rs ->

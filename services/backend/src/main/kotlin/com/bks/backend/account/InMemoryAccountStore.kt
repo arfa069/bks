@@ -3,6 +3,7 @@ package com.bks.backend.account
 class InMemoryAccountStore private constructor(
     components: InMemoryAccountComponents
 ) : AccountStore,
+    AccountAuthorizationStore by components.authorizationStore,
     AccountLifecycleStore by components.lifecycleStore,
     AccountIdentifierStore by components.identifierStore,
     AccountProfileStore by components.profileStore,
@@ -15,6 +16,7 @@ class InMemoryAccountStore private constructor(
 }
 
 private data class InMemoryAccountComponents(
+    val authorizationStore: InMemoryAccountAuthorizationStore,
     val lifecycleStore: InMemoryAccountLifecycleStore,
     val identifierStore: InMemoryAccountIdentifierStore,
     val profileStore: InMemoryAccountProfileStore,
@@ -27,6 +29,7 @@ private data class InMemoryAccountComponents(
 private fun createInMemoryAccountComponents(): InMemoryAccountComponents {
     val state = InMemoryAccountState()
     return InMemoryAccountComponents(
+        authorizationStore = InMemoryAccountAuthorizationStore(state),
         lifecycleStore = InMemoryAccountLifecycleStore(state),
         identifierStore = InMemoryAccountIdentifierStore(state),
         profileStore = InMemoryAccountProfileStore(state),

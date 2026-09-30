@@ -142,6 +142,40 @@ internal class JdbcAccountIdentifierStore(
         }
     }
 
+    override fun updatePasswordLoginState(expected: StoredPasswordCredential, matched: Boolean, now: Long): AccountResult<Unit> =
+        connection().use { connection ->
+            connection.autoCommit = false
+            try {
+                lockAccountsForUpdate(connection, expected.accountId, expected.accountId)
+                val current = queryPasswordCredential(connection, expected.accountId)
+                if (current == null || current.passwordSalt != expected.passwordSalt || current.passwordHash != expected.passwordHash) {
+                    connection.rollback()
+                    return AccountResult.Failure(AccountError.LOGIN_FAILED)
+                }
+                if (current.lockedUntilMillis > now) {
+                    connection.rollback()
+                    return AccountResult.Failure(AccountError.ACCOUNT_LOCKED)
+                }
+                val updated = passwordLoginState(current, matched, now)
+                connection.prepareStatement(
+                    "UPDATE account_password_credentials SET failed_login_count = ?, locked_until_millis = ?, updated_at_millis = ? WHERE account_id = ?"
+                ).use {
+                    it.setInt(1, updated.failedLoginCount)
+                    it.setLong(2, updated.lockedUntilMillis)
+                    it.setLong(3, now)
+                    it.setLong(4, expected.accountId)
+                    it.executeUpdate()
+                }
+                connection.commit()
+                passwordLoginResult(updated, matched, now)
+            } catch (error: Throwable) {
+                connection.rollback()
+                throw error
+            } finally {
+                connection.autoCommit = true
+            }
+        }
+
     override fun resetPasswordAndRotateSession(
         credential: StoredPasswordCredential,
         verificationIdentifierType: String,
@@ -154,6 +188,7 @@ internal class JdbcAccountIdentifierStore(
     ): AccountResult<AccountToken> = connection().use { connection ->
         connection.autoCommit = false
         try {
+            lockAccountsForUpdate(connection, credential.accountId, credential.accountId)
             connection.prepareStatement(
                 """
                 UPDATE account_password_credentials
@@ -177,6 +212,7 @@ internal class JdbcAccountIdentifierStore(
                 statement.setLong(1, credential.accountId)
                 statement.executeUpdate()
             }
+            revokeSensitiveAuthorizations(connection, credential.accountId)
             connection.prepareStatement(
                 "DELETE FROM verification_codes WHERE identifier_type = ? AND normalized_identifier = ? AND purpose = ?"
             ).use { statement ->
@@ -338,6 +374,7 @@ internal class JdbcAccountIdentifierStore(
     ): AccountResult<AccountToken> = connection().use { connection ->
         connection.autoCommit = false
         try {
+            lockAccountsForUpdate(connection, accountId, accountId)
             val ticketValid = connection.prepareStatement(
                 """
                 SELECT ticket_type, account_id, expires_at_millis, used_at_millis

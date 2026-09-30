@@ -63,7 +63,7 @@ private fun Route.registerPullRoute(service: LedgerSyncService, accountService: 
     post("/account/ledger-sync/pull") {
         val accountId = call.verifiedAccountId(accountService) ?: return@post
         val request = call.parseBodyOrReject(LedgerSyncJsonContracts::parsePullRequest) ?: return@post
-        when (val result = service.pull(accountId, request.deviceId, request.afterCursor, request.limit)) {
+        when (val result = service.pull(accountId, request.deviceId, request.afterCursor, request.limit, request.conflictCursor)) {
             is LedgerSyncServiceResult.Success -> call.respondSync(
                 LedgerSyncJsonContracts.encodePullResponse(result.value)
             )

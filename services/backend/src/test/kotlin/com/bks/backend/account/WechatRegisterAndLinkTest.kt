@@ -52,6 +52,7 @@ class WechatRegisterAndLinkTest {
         val store = InMemoryAccountStore()
         val fakeClient = FakeWechatOAuthClient(configured = true)
         val service = AccountService(
+            clock = MutableClock(0),
             store = store,
             smsCodeGenerator = { "123456" },
             wechatOAuthClient = fakeClient
@@ -87,6 +88,7 @@ class WechatRegisterAndLinkTest {
         val store = InMemoryAccountStore()
         val fakeClient = FakeWechatOAuthClient(configured = true)
         val service = AccountService(
+            clock = MutableClock(0),
             store = store,
             smsCodeGenerator = { "123456" },
             wechatOAuthClient = fakeClient
@@ -184,6 +186,7 @@ class WechatRegisterAndLinkTest {
         val store = InMemoryAccountStore()
         val fakeClient = FakeWechatOAuthClient(configured = true)
         val service = AccountService(
+            clock = MutableClock(0),
             store = store,
             smsCodeGenerator = { "654321" },
             wechatOAuthClient = fakeClient
@@ -234,6 +237,7 @@ class WechatRegisterAndLinkTest {
         val store = InMemoryAccountStore()
         val fakeClient = FakeWechatOAuthClient(configured = true)
         val service = AccountService(
+            clock = MutableClock(0),
             store = store,
             smsCodeGenerator = { "654321" },
             wechatOAuthClient = fakeClient
@@ -291,7 +295,7 @@ class WechatRegisterAndLinkTest {
     fun testTicketExpiredAndAlreadyUsed() {
         val store = InMemoryAccountStore()
         val fakeClient = FakeWechatOAuthClient(configured = true)
-        val service = AccountService(store = store, wechatOAuthClient = fakeClient)
+        val service = AccountService(store = store, clock = MutableClock(0), wechatOAuthClient = fakeClient)
 
         val exchangeRes = service.exchangeWechatCode("good_code") as AccountResult.Success
         val regReq = exchangeRes.value.result as WechatAuthResultContract.RegistrationRequired
@@ -320,6 +324,7 @@ class WechatRegisterAndLinkTest {
         val store = InMemoryAccountStore()
         val fakeClient = FakeWechatOAuthClient(configured = true)
         val service = AccountService(
+            clock = MutableClock(0),
             store = store,
             smsCodeGenerator = { "123456" },
             wechatOAuthClient = fakeClient

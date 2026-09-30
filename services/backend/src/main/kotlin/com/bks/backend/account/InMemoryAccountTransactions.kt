@@ -219,6 +219,12 @@ internal class InMemoryAccountTransactions(
         val sourceAccountId = jsonObj["sourceAccountId"]?.jsonPrimitive?.longOrNull
             ?: return AccountResult.Failure(AccountError.TICKET_EXPIRED)
 
+        val authorizationStore = InMemoryAccountAuthorizationStore(state)
+        if (jsonObj["sourceAuthorizationVersion"]?.jsonPrimitive?.longOrNull != authorizationStore.authorizationVersion(sourceAccountId) ||
+            jsonObj["targetAuthorizationVersion"]?.jsonPrimitive?.longOrNull != authorizationStore.authorizationVersion(targetAccountId)) {
+            return AccountResult.Failure(AccountError.TICKET_EXPIRED)
+        }
+
         if (ticketTargetAccountId != targetAccountId || sourceAccountId == targetAccountId) {
             return AccountResult.Failure(AccountError.MERGE_BLOCKED)
         }
@@ -250,6 +256,7 @@ internal class InMemoryAccountTransactions(
             return AccountResult.Failure(AccountError.MERGE_BLOCKED)
         }
 
+        val token = tokenGenerator()
         // Transfer credentials
         if (sourcePassCred != null) {
             passwordCredentials[targetAccountId] = sourcePassCred.copy(accountId = targetAccountId)
@@ -310,7 +317,6 @@ internal class InMemoryAccountTransactions(
         stateDeleteSessionsForAccount(sourceAccountId)
         stateDeleteSessionsForAccount(targetAccountId)
 
-        val token = tokenGenerator()
         val tokenHash = hashStoredToken(token)
         stateCreateSession(
             StoredSession(
@@ -324,6 +330,8 @@ internal class InMemoryAccountTransactions(
         // Mark ticket used & delete source account
         oneTimeTickets[ticketHash] = ticket.copy(usedAtMillis = now)
         oneTimeTickets.values.removeAll { it.accountId == sourceAccountId }
+        authorizationStore.revokeSensitiveAuthorizations(targetAccountId)
+        authorizationStore.revokeSensitiveAuthorizations(sourceAccountId)
         accounts.remove(sourceAccountId)
 
         val finalPhone = accountIdentifiers.values.firstOrNull {
@@ -369,6 +377,7 @@ internal class InMemoryAccountTransactions(
         val token = tokenGenerator()
         val tokenHash = hashStoredToken(token)
 
+        InMemoryAccountAuthorizationStore(state).revokeSensitiveAuthorizations(accountId)
         wechatIdentities.remove(accountId)
         stateDeleteSessionsForAccount(accountId)
         if (deviceId.isNotBlank()) {

@@ -7,6 +7,17 @@ import org.junit.Test
 
 class LedgerSyncContractsTest {
     @Test
+    fun conflictPaginationKeepsLegacyDefaultsAndRoundTripsIndependentCursor() {
+        val legacy = """{"deviceId":"device","afterCursor":7,"limit":2}"""
+        assertEquals(null, LedgerSyncJsonContracts.parsePullRequest(legacy).conflictCursor)
+        val request = LedgerSyncPullRequestContract("device", 7, 2, "conflict-a")
+        assertEquals(request, LedgerSyncJsonContracts.parsePullRequest(LedgerSyncJsonContracts.encodePullRequest(request)))
+        val response = LedgerSyncPullResponseContract(emptyList(), emptyList(), 7, true, "conflict-b", true)
+        assertEquals(response, LedgerSyncJsonContracts.parsePullResponse(LedgerSyncJsonContracts.encodePullResponse(response)))
+        assertEquals(LedgerSyncPullResponseContract(emptyList(), emptyList(), 7, false),
+            LedgerSyncJsonContracts.parsePullResponse("""{"records":[],"conflicts":[],"nextCursor":7,"hasMore":false}"""))
+    }
+    @Test
     fun snapshotRequestKeepsLegacyShapeAndRoundTripsPinnedCursor() {
         val legacy = LedgerSyncJsonContracts.encodeSnapshotRequest(LedgerSyncSnapshotRequestContract(1, 50))
         assertFalse(legacy.contains("snapshotCursor"))

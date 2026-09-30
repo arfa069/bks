@@ -37,6 +37,17 @@ internal class InMemoryAccountWechatStore(
         wechatIdentities[identity.accountId] = identity
     }
 
+    override fun refreshWechatIdentity(identity: StoredWechatIdentity): Boolean = synchronized(state.lock) {
+        val current = wechatIdentities[identity.accountId]
+        if (current == null) return@synchronized false
+        if (current.appId != identity.appId || current.openid != identity.openid ||
+            current.createdAtMillis != identity.createdAtMillis) return@synchronized false
+        wechatIdentities[identity.accountId] = current.copy(
+            nickname = identity.nickname, avatarUrl = identity.avatarUrl, updatedAtMillis = identity.updatedAtMillis
+        )
+        true
+    }
+
     override fun deleteWechatIdentity(accountId: Long) {
         wechatIdentities.remove(accountId)
     }

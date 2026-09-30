@@ -7,6 +7,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import com.bks.backend.sync.readSyncPayload
+import com.bks.backend.sync.checkSyncConflictQuota
+import com.bks.backend.sync.checkSyncPayloadSize
 import java.sql.Connection
 import java.sql.SQLException
 import java.sql.Statement
@@ -19,9 +22,10 @@ internal class JdbcAccountLedgerSyncMerger {
         sourceAccountId: Long,
         now: Long
     ) {
+        checkSyncConflictQuota(connection, targetAccountId, sourceAccountId)
         val sourceRecords = connection.prepareStatement(
             """
-            SELECT entity_type, entity_id, version, deleted, payload, business_key
+            SELECT entity_type, entity_id, version, deleted, CASE WHEN OCTET_LENGTH(payload) <= 16384 THEN payload ELSE NULL END AS payload, OCTET_LENGTH(payload) AS payload_bytes, business_key
             FROM ledger_sync_records
             WHERE account_id = ?
             ORDER BY entity_type, entity_id
@@ -38,7 +42,7 @@ internal class JdbcAccountLedgerSyncMerger {
                                 entityId = result.getString("entity_id"),
                                 version = result.getLong("version"),
                                 deleted = result.getBoolean("deleted"),
-                                payload = result.getString("payload"),
+                                payload = result.readSyncPayload("payload"),
                                 businessKey = result.getString("business_key")
                             )
                         )
@@ -64,6 +68,7 @@ internal class JdbcAccountLedgerSyncMerger {
                 categoryRemaps = categoryRemaps,
                 fundingAccountRemaps = fundingAccountRemaps
             )
+            checkSyncPayloadSize(candidatePayload)
             if (target == null) {
                 val revision = connection.prepareStatement(
                     """
@@ -101,6 +106,7 @@ internal class JdbcAccountLedgerSyncMerger {
                 }
             } else {
                 if (target.deleted == source.deleted && target.payload == candidatePayload) return@forEach
+                checkSyncConflictQuota(connection, targetAccountId, sourceAccountId, 1, (candidatePayload?.toByteArray(Charsets.UTF_8)?.size ?: 0) + 512L)
                 connection.prepareStatement(
                     """
                     INSERT INTO ledger_sync_conflicts(
@@ -116,7 +122,7 @@ internal class JdbcAccountLedgerSyncMerger {
                     statement.setString(4, target.entityId)
                     statement.setLong(5, target.version)
                     statement.setBoolean(6, target.deleted)
-                    statement.setNullableString(7, target.payload)
+                    statement.setNullableString(7, null)
                     statement.setBoolean(8, source.deleted)
                     statement.setNullableString(9, candidatePayload)
                     statement.setLong(10, now)
@@ -161,7 +167,7 @@ internal class JdbcAccountLedgerSyncMerger {
         val businessKeyClause = if (source.businessKey == null) "" else " OR business_key = ?"
         return connection.prepareStatement(
             """
-            SELECT entity_id, version, deleted, payload, business_key
+            SELECT entity_id, version, deleted, CASE WHEN OCTET_LENGTH(payload) <= 16384 THEN payload ELSE NULL END AS payload, OCTET_LENGTH(payload) AS payload_bytes, business_key
             FROM ledger_sync_records
             WHERE account_id = ? AND entity_type = ?
               AND (entity_id = ?$businessKeyClause)
@@ -182,7 +188,7 @@ internal class JdbcAccountLedgerSyncMerger {
                     result.getString("entity_id"),
                     result.getLong("version"),
                     result.getBoolean("deleted"),
-                    result.getString("payload"),
+                    result.readSyncPayload("payload"),
                     result.getString("business_key")
                 ) else null
             }

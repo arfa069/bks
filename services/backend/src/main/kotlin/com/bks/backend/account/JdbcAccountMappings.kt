@@ -56,6 +56,7 @@ internal fun ResultSet.toStoredOneTimeTicket(): StoredOneTimeTicket {
         accountId = getNullableLong("account_id"),
         payloadJson = getString("payload_json"),
         expiresAtMillis = getLong("expires_at_millis"),
-        usedAtMillis = getNullableLong("used_at_millis")
+        usedAtMillis = getNullableLong("used_at_millis"),
+        relatedAccountId = getNullableLong("related_account_id")
     )
 }

@@ -150,7 +150,13 @@ class LedgerSyncCoordinator(
         }
         localStore.reconcile()
         val pushed = pushMutations(token)
-        if (pushed is LedgerSyncOperationResult.Failure) return pushed
+        if (pushed is LedgerSyncOperationResult.Failure) {
+            if (pushed.code == "SYNC_CONFLICT_QUOTA_EXCEEDED") {
+                pullMutations(token, recordSuccess = false)
+                localStore.pauseWithError(pushed.message)
+            }
+            return pushed
+        }
         return pullMutations(token)
     }
 
@@ -172,49 +178,69 @@ class LedgerSyncCoordinator(
         return LedgerSyncOperationResult.Success(Unit)
     }
 
-    private suspend fun pullMutations(token: String): LedgerSyncOperationResult<Unit> {
+    private suspend fun pullMutations(token: String, recordSuccess: Boolean = true): LedgerSyncOperationResult<Unit> {
         var cursor = localStore.currentState().cursor
+        var conflictCursor: String? = ""
         while (true) {
-            when (val pulled = repository.pull(token, deviceId(), cursor)) {
+            when (val pulled = repository.pull(token, deviceId(), cursor, conflictCursor)) {
                 is LedgerSyncRemoteResult.Failure -> {
                     if (pulled.code == "SYNC_CURSOR_EXPIRED") {
-                        return recoverExpiredCursor(token)
+                        return recoverExpiredCursor(token, recordSuccess)
                     }
                     localStore.pauseWithError(pulled.message)
                     return pulled.toOperationFailure()
                 }
                 is LedgerSyncRemoteResult.Success -> {
                     localStore.applyRemote(pulled.value.records, pulled.value.conflicts)
+                    val nextConflictCursor = pulled.value.nextConflictCursor ?: conflictCursor
+                    if (pulled.value.hasMore && pulled.value.nextCursor == cursor &&
+                        nextConflictCursor == conflictCursor) {
+                        localStore.pauseWithError("同步分页未前进，请升级客户端或稍后重试")
+                        return LedgerSyncOperationResult.Failure("SYNC_PAGE_STALLED", "同步分页未前进", false)
+                    }
                     cursor = pulled.value.nextCursor
+                    conflictCursor = nextConflictCursor
                     if (!pulled.value.hasMore) break
                 }
             }
         }
-        localStore.markSuccess(cursor)
+        if (recordSuccess) localStore.markSuccess(cursor)
         return LedgerSyncOperationResult.Success(Unit)
     }
 
-    private suspend fun recoverExpiredCursor(token: String): LedgerSyncOperationResult<Unit> {
+    private suspend fun recoverExpiredCursor(token: String, recordSuccess: Boolean): LedgerSyncOperationResult<Unit> {
         val snapshot = when (val result = fetchSnapshot(token)) {
             is LedgerSyncOperationResult.Failure -> return result
             is LedgerSyncOperationResult.Success -> result.value
         }
-        localStore.replaceWithSnapshot(snapshot.records)
+        if (recordSuccess) {
+            localStore.replaceWithSnapshot(snapshot.records)
+        } else {
+            localStore.applyRemote(snapshot.records, emptyList())
+        }
         var cursor = snapshot.cursor
+        var conflictCursor: String? = ""
         while (true) {
-            when (val pulled = repository.pull(token, deviceId(), cursor)) {
+            when (val pulled = repository.pull(token, deviceId(), cursor, conflictCursor)) {
                 is LedgerSyncRemoteResult.Failure -> {
                     localStore.pauseWithError(pulled.message)
                     return pulled.toOperationFailure()
                 }
                 is LedgerSyncRemoteResult.Success -> {
                     localStore.applyRemote(pulled.value.records, pulled.value.conflicts)
+                    val nextConflictCursor = pulled.value.nextConflictCursor ?: conflictCursor
+                    if (pulled.value.hasMore && pulled.value.nextCursor == cursor &&
+                        nextConflictCursor == conflictCursor) {
+                        localStore.pauseWithError("同步分页未前进，请升级客户端或稍后重试")
+                        return LedgerSyncOperationResult.Failure("SYNC_PAGE_STALLED", "同步分页未前进", false)
+                    }
                     cursor = pulled.value.nextCursor
+                    conflictCursor = nextConflictCursor
                     if (!pulled.value.hasMore) break
                 }
             }
         }
-        localStore.markSuccess(cursor)
+        if (recordSuccess) localStore.markSuccess(cursor)
         return LedgerSyncOperationResult.Success(Unit)
     }
 

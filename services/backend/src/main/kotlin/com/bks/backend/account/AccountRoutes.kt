@@ -351,6 +351,7 @@ private fun AccountError.statusCode(): HttpStatusCode = when (this) {
     AccountError.WECHAT_ALREADY_LINKED,
     AccountError.PHONE_ALREADY_LINKED,
     AccountError.MERGE_BLOCKED,
+    AccountError.SYNC_DATA_LIMIT_EXCEEDED,
     AccountError.LAST_LOGIN_METHOD_CANNOT_UNLINK -> HttpStatusCode.Conflict
     AccountError.PHONE_NOT_REGISTERED,
     AccountError.IDENTIFIER_NOT_REGISTERED -> HttpStatusCode.NotFound

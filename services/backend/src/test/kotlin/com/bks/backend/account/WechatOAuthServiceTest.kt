@@ -251,8 +251,11 @@ class WechatOAuthServiceTest {
             updatedAtMillis = 1000L
         )
         val store = object : AccountStore by delegate {
-            override fun claimWechatIdentity(identity: StoredWechatIdentity): WechatIdentityClaimResult {
-                return WechatIdentityClaimResult.Conflict(concurrentlyClaimedIdentity)
+            override fun <T> withAccountTransaction(accountIds: List<Long>, action: () -> T): T {
+                if (accountIds.isNotEmpty() && delegate.findWechatIdentityByAccountId(sourceAccount.accountId) == null) {
+                    delegate.claimWechatIdentity(concurrentlyClaimedIdentity)
+                }
+                return delegate.withAccountTransaction(accountIds, action)
             }
         }
         val service = AccountService(

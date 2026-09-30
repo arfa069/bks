@@ -124,7 +124,9 @@ data class LedgerSyncPullResult(
     val records: List<LedgerSyncRecord>,
     val conflicts: List<LedgerSyncConflict>,
     val nextCursor: Long,
-    val hasMore: Boolean
+    val hasMore: Boolean,
+    val nextConflictCursor: String? = null,
+    val hasMoreConflicts: Boolean = false
 )
 
 sealed interface LedgerSyncRemoteResult<out T> {
@@ -148,6 +150,10 @@ interface LedgerSyncRepository {
         mutations: List<LedgerSyncMutation>
     ): LedgerSyncRemoteResult<LedgerSyncPushResult>
     suspend fun pull(token: String, deviceId: String, cursor: Long): LedgerSyncRemoteResult<LedgerSyncPullResult>
+    suspend fun pull(
+        token: String, deviceId: String, cursor: Long, conflictCursor: String?
+    ): LedgerSyncRemoteResult<LedgerSyncPullResult> = pull(token, deviceId, cursor)
+
     suspend fun resolve(
         token: String,
         conflictId: String,

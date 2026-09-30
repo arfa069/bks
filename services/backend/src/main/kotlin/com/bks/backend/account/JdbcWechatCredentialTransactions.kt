@@ -167,6 +167,7 @@ internal class JdbcWechatCredentialTransactions(
     ): AccountResult<AccountToken> = connection().use { connection ->
         connection.autoCommit = false
         try {
+            lockAccountsForUpdate(connection, targetAccountId, targetAccountId)
             val ticket = queryOneTimeTicket(connection, ticketHash)
                 ?: run {
                     connection.rollback()
@@ -359,6 +360,7 @@ internal class JdbcWechatCredentialTransactions(
                 deleteVerificationCode(connection, code.identifierType, code.normalizedIdentifier, code.purpose)
             }
 
+            revokeSensitiveAuthorizations(connection, accountId)
             connection.commit()
             AccountResult.Success(
                 AccountToken(

@@ -1,6 +1,8 @@
 package com.bks.backend.account
 
+@Suppress("LongParameterList")
 internal class JdbcAccountStoreDelegate private constructor(
+    authorizationStore: JdbcAccountAuthorizationStore,
     lifecycleProfileStore: JdbcAccountLifecycleProfileStore,
     identifierStore: JdbcAccountIdentifierStore,
     verificationStore: JdbcAccountVerificationStore,
@@ -8,6 +10,7 @@ internal class JdbcAccountStoreDelegate private constructor(
     wechatStore: JdbcAccountWechatStore,
     transactionStore: JdbcAccountTransactionStore
 ) : AccountStore,
+    AccountAuthorizationStore by authorizationStore,
     AccountLifecycleStore by lifecycleProfileStore,
     AccountIdentifierStore by identifierStore,
     AccountProfileStore by lifecycleProfileStore,
@@ -17,6 +20,7 @@ internal class JdbcAccountStoreDelegate private constructor(
     AccountWechatTransactionStore by transactionStore {
 
     private constructor(context: JdbcAccountStoreContext) : this(
+        authorizationStore = JdbcAccountAuthorizationStore(context),
         lifecycleProfileStore = JdbcAccountLifecycleProfileStore(context),
         identifierStore = JdbcAccountIdentifierStore(context),
         verificationStore = JdbcAccountVerificationStore(context),

@@ -28,6 +28,19 @@ internal class InMemoryAccountIdentifierStore(
         passwordCredentials[credential.accountId] = credential
     }
 
+    override fun updatePasswordLoginState(expected: StoredPasswordCredential, matched: Boolean, now: Long): AccountResult<Unit> =
+        synchronized(state.lock) {
+            val current = passwordCredentials[expected.accountId]
+                ?: return@synchronized AccountResult.Failure(AccountError.LOGIN_FAILED)
+            if (current.passwordHash != expected.passwordHash || current.passwordSalt != expected.passwordSalt) {
+                return@synchronized AccountResult.Failure(AccountError.LOGIN_FAILED)
+            }
+            if (current.lockedUntilMillis > now) return@synchronized AccountResult.Failure(AccountError.ACCOUNT_LOCKED)
+            val updated = passwordLoginState(current, matched, now)
+            passwordCredentials[expected.accountId] = updated
+            passwordLoginResult(updated, matched, now)
+        }
+
     override fun resetPasswordAndRotateSession(
         credential: StoredPasswordCredential,
         verificationIdentifierType: String,
@@ -39,7 +52,9 @@ internal class InMemoryAccountIdentifierStore(
         tokenGenerator: () -> String
     ): AccountResult<AccountToken> = synchronized(state.lock) {
         if (accounts[credential.accountId] == null) return AccountResult.Failure(AccountError.LOGIN_FAILED)
+        val token = tokenGenerator()
         updatePasswordCredential(credential)
+        InMemoryAccountAuthorizationStore(state).revokeSensitiveAuthorizations(credential.accountId)
         sessions.entries.removeAll { it.value.accountId == credential.accountId }
         verificationCodes.remove(
             Triple(verificationIdentifierType, verificationNormalizedIdentifier, verificationPurpose)
@@ -55,7 +70,6 @@ internal class InMemoryAccountIdentifierStore(
                 ipAddress = ipAddress
             )
         }
-        val token = tokenGenerator()
         val tokenHash = hashStoredToken(token)
         sessions[tokenHash] = StoredSession(tokenHash, credential.accountId, deviceId, now)
         return AccountResult.Success(AccountToken(accountId = credential.accountId, token = token))

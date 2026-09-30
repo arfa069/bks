@@ -23,7 +23,7 @@ fun exportLedgerCsv(entries: List<LedgerCsvEntryUiModel>): String {
             entry.sourceLabel,
             entry.kindLabel,
             entry.note.orEmpty()
-        ).joinToString(",") { it.csvCell() }
+        ).mapIndexed { index, value -> value.csvCell(text = index != 3) }.joinToString(",")
     }
     return (listOf(header) + rows).joinToString("\n")
 }
@@ -36,9 +36,12 @@ internal fun ledgerCsvFilename(ledgerName: String, timestamp: String): String {
     return "$timestamp-$safeLedgerName-ledger.csv"
 }
 
-private fun String.csvCell(): String {
-    val needsQuoting = contains(",") || contains("\"") || contains("\n")
-    val escaped = replace("\"", "\"\"")
+private fun String.csvCell(text: Boolean): String {
+    val firstVisible = dropWhile { it.isWhitespace() || it.isISOControl() || it == '\uFEFF' }.firstOrNull()
+    val safe = if (text && (firstOrNull()?.let { it.isISOControl() } == true ||
+            firstVisible in listOf('=', '+', '-', '@'))) "'$this" else this
+    val needsQuoting = safe.contains(",") || safe.contains("\"") || safe.contains("\n") || safe.contains("\r")
+    val escaped = safe.replace("\"", "\"\"")
     return if (needsQuoting) "\"$escaped\"" else escaped
 }
 

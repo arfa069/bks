@@ -17,7 +17,9 @@ data class LedgerSyncPullPage(
     val records: List<LedgerSyncRecordContract>,
     val conflicts: List<LedgerSyncConflictContract>,
     val nextCursor: Long,
-    val hasMore: Boolean
+    val hasMore: Boolean,
+    val nextConflictCursor: String? = null,
+    val hasMoreConflicts: Boolean = false
 )
 
 data class StoredLedgerSyncSnapshotPage(
@@ -43,7 +45,7 @@ interface LedgerSyncStore {
         mutations: List<LedgerSyncMutationContract>,
         now: Long
     ): List<LedgerSyncMutationResultContract>
-    fun pull(accountId: Long, afterCursor: Long, limit: Int): LedgerSyncPullPage
+    fun pull(accountId: Long, afterCursor: Long, limit: Int, conflictCursor: String? = null): LedgerSyncPullPage
     fun resolve(
         accountId: Long,
         conflictId: String,
@@ -118,40 +120,59 @@ class InMemoryLedgerSyncStore : LedgerSyncStore {
         mutations: List<LedgerSyncMutationContract>,
         now: Long
     ): List<LedgerSyncMutationResultContract> {
-        val normalized = normalizeBusinessMutations(mutations) { type, payload ->
-            payload.businessKey()?.let { businessKey ->
-                records.entries.asSequence()
-                    .filter { it.key.accountId == accountId && it.key.entityType == type }
-                    .map { it.value }
-                    .firstOrNull { record ->
-                        businessKeys[
-                            InMemoryLedgerSyncRecordKey(accountId, record.entityType, record.entityId)
-                        ] == businessKey
-                    }
+        require(mutations.all { it.isValid() }) { "Invalid sync mutation" }
+        val originalRecords = records.toMap()
+        val originalChanges = changes.toList()
+        val originalConflicts = conflicts.toMap()
+        val originalResults = mutationResults.toMap()
+        val originalBusinessKeys = businessKeys.toMap()
+        val originalRevision = revision
+        try {
+            val normalized = normalizeBusinessMutations(mutations) { type, payload ->
+                payload.businessKey()?.let { businessKey ->
+                    records.entries.asSequence()
+                        .filter { it.key.accountId == accountId && it.key.entityType == type }
+                        .map { it.value }
+                        .firstOrNull { record ->
+                            businessKeys[
+                                InMemoryLedgerSyncRecordKey(accountId, record.entityType, record.entityId)
+                            ] == businessKey
+                        }
+                }
             }
-        }
-        return normalized.map { item ->
-            mutationOperations.apply(accountId, item, now)
+            return normalized.map { item ->
+                mutationOperations.apply(accountId, item, now)
+            }
+        } catch (error: Throwable) {
+            records.clear(); records.putAll(originalRecords)
+            changes.clear(); changes.addAll(originalChanges)
+            conflicts.clear(); conflicts.putAll(originalConflicts)
+            mutationResults.clear(); mutationResults.putAll(originalResults)
+            businessKeys.clear(); businessKeys.putAll(originalBusinessKeys)
+            revision = originalRevision
+            throw error
         }
     }
 
     @Synchronized
-    override fun pull(accountId: Long, afterCursor: Long, limit: Int): LedgerSyncPullPage {
+    override fun pull(accountId: Long, afterCursor: Long, limit: Int, conflictCursor: String?): LedgerSyncPullPage {
         val page = changes.asSequence()
             .filter { it.first == accountId && it.second.revision > afterCursor }
             .map { it.second }
             .take(limit + 1)
             .toList()
         val visible = page.take(limit)
+        val conflictPage = conflicts.values.asSequence()
+            .filter { it.first == accountId && it.second.conflictId > (conflictCursor ?: "") }
+            .map { mutationOperations.withCurrentCanonical(it.second, accountId) }
+            .sortedBy { it.conflictId }.take(limit + 1).toList()
         return LedgerSyncPullPage(
-                records = visible,
-                conflicts = conflicts.values.asSequence()
-                    .filter { it.first == accountId }
-                    .map { mutationOperations.withCurrentCanonical(it.second, accountId) }
-                    .sortedBy { it.createdAtMillis }
-                .toList(),
+            records = visible,
+            conflicts = conflictPage.take(limit),
             nextCursor = visible.lastOrNull()?.revision ?: afterCursor,
-            hasMore = page.size > limit
+            hasMore = page.size > limit,
+            nextConflictCursor = conflictPage.take(limit).lastOrNull()?.conflictId ?: conflictCursor,
+            hasMoreConflicts = conflictPage.size > limit
         )
     }
 

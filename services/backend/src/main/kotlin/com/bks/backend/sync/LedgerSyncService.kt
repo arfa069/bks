@@ -13,6 +13,7 @@ import java.time.Clock
 
 sealed interface LedgerSyncServiceResult<out T> {
     data class Success<T>(val value: T) : LedgerSyncServiceResult<T>
+    data class ResourceLimited(val code: String) : LedgerSyncServiceResult<Nothing>
     data object InvalidRequest : LedgerSyncServiceResult<Nothing>
     data object DeletionPending : LedgerSyncServiceResult<Nothing>
     data object CursorExpired : LedgerSyncServiceResult<Nothing>
@@ -40,21 +41,28 @@ class LedgerSyncService(
         limit: Int,
         snapshotCursor: Long? = null
     ): LedgerSyncServiceResult<LedgerSyncSnapshotResponseContract> {
-        if (!isValidLedgerSyncSnapshotRequest(offset, limit)) return LedgerSyncServiceResult.InvalidRequest
-        if (snapshotCursor != null) {
-            if (snapshotCursor < 0 || snapshotCursor > store.currentCursor(accountId)) {
-                return LedgerSyncServiceResult.InvalidRequest
+        return withResourceLimits {
+            if (!isValidLedgerSyncSnapshotRequest(offset, limit)) return@withResourceLimits LedgerSyncServiceResult.InvalidRequest
+            if (snapshotCursor != null) {
+                if (snapshotCursor < 0 || snapshotCursor > store.currentCursor(accountId)) {
+                    return@withResourceLimits LedgerSyncServiceResult.InvalidRequest
+                }
             }
-        }
-        val page = store.snapshotAt(accountId, offset, limit + 1, snapshotCursor)
-        val visible = page.records.take(limit)
-        return LedgerSyncServiceResult.Success(
-            LedgerSyncSnapshotResponseContract(
-                records = visible,
-                nextOffset = (offset + visible.size).takeIf { page.records.size > limit },
-                currentCursor = page.cursor
+            val page = store.snapshotAt(accountId, offset, limit + 1, snapshotCursor)
+            var visible = page.records.take(limit)
+            while (com.bks.api.LedgerSyncJsonContracts.encodeSnapshotResponse(
+                    LedgerSyncSnapshotResponseContract(visible, (offset + visible.size).takeIf { page.records.size > visible.size }, page.cursor)
+                ).toByteArray(Charsets.UTF_8).size > com.bks.api.LEDGER_SYNC_MAX_RESPONSE_BYTES) {
+                visible = visible.dropLast(1)
+            }
+            LedgerSyncServiceResult.Success(
+                LedgerSyncSnapshotResponseContract(
+                    records = visible,
+                    nextOffset = (offset + visible.size).takeIf { page.records.size > visible.size },
+                    currentCursor = page.cursor
+                )
             )
-        )
+        }
     }
 
     fun push(
@@ -62,29 +70,37 @@ class LedgerSyncService(
         deviceId: String,
         mutations: List<LedgerSyncMutationContract>
     ): LedgerSyncServiceResult<LedgerSyncPushResponseContract> {
-        if (!accountService.canWriteCloudData(accountId)) return LedgerSyncServiceResult.DeletionPending
-        if (!isValidLedgerSyncPushRequest(deviceId, mutations)) return LedgerSyncServiceResult.InvalidRequest
-        store.getOrCreateProfile(accountId, clock.millis())
-        val results = store.push(accountId, deviceId, mutations, clock.millis())
-        return LedgerSyncServiceResult.Success(
-            LedgerSyncPushResponseContract(results, store.currentCursor(accountId))
-        )
+        return withResourceLimits {
+            if (!accountService.canWriteCloudData(accountId)) return@withResourceLimits LedgerSyncServiceResult.DeletionPending
+            if (!isValidLedgerSyncPushRequest(deviceId, mutations)) return@withResourceLimits LedgerSyncServiceResult.InvalidRequest
+            store.getOrCreateProfile(accountId, clock.millis())
+            val results = store.push(accountId, deviceId, mutations, clock.millis())
+            LedgerSyncServiceResult.Success(
+                LedgerSyncPushResponseContract(results, store.currentCursor(accountId))
+            )
+        }
     }
 
     fun pull(
         accountId: Long,
         deviceId: String,
         afterCursor: Long,
-        limit: Int
+        limit: Int,
+        conflictCursor: String? = null
     ): LedgerSyncServiceResult<LedgerSyncPullResponseContract> {
-        if (!isValidLedgerSyncPullRequest(deviceId, afterCursor, limit)) {
-            return LedgerSyncServiceResult.InvalidRequest
+        return withResourceLimits {
+            if (!isValidLedgerSyncPullRequest(deviceId, afterCursor, limit)) {
+                return@withResourceLimits LedgerSyncServiceResult.InvalidRequest
+            }
+            if (afterCursor > store.currentCursor(accountId)) return@withResourceLimits LedgerSyncServiceResult.CursorExpired
+            if (conflictCursor != null && conflictCursor.length > 64) return@withResourceLimits LedgerSyncServiceResult.InvalidRequest
+            val page = store.pull(accountId, afterCursor, limit, conflictCursor)
+            val result = boundedPullResponse(page, afterCursor, conflictCursor)
+            if (conflictCursor == null && result.hasMoreConflicts) {
+                return@withResourceLimits LedgerSyncServiceResult.ResourceLimited("SYNC_CLIENT_UPGRADE_REQUIRED")
+            }
+            LedgerSyncServiceResult.Success(result)
         }
-        if (afterCursor > store.currentCursor(accountId)) return LedgerSyncServiceResult.CursorExpired
-        val page = store.pull(accountId, afterCursor, limit)
-        return LedgerSyncServiceResult.Success(
-            LedgerSyncPullResponseContract(page.records, page.conflicts, page.nextCursor, page.hasMore)
-        )
     }
 
     fun resolve(
@@ -93,23 +109,25 @@ class LedgerSyncService(
         expectedCanonicalVersion: Long,
         choice: LedgerSyncConflictChoiceContract
     ): LedgerSyncServiceResult<LedgerSyncResolveConflictResponseContract> {
-        if (!accountService.canWriteCloudData(accountId)) return LedgerSyncServiceResult.DeletionPending
-        if (!isValidLedgerSyncResolveRequest(conflictId, expectedCanonicalVersion)) {
-            return LedgerSyncServiceResult.InvalidRequest
-        }
-        return when (
-            val result = store.resolve(accountId, conflictId, expectedCanonicalVersion, choice, clock.millis())
-        ) {
-            is LedgerSyncResolutionResult.Resolved -> LedgerSyncServiceResult.Success(
-                LedgerSyncResolveConflictResponseContract(result.record)
-            )
-            LedgerSyncResolutionResult.Missing -> LedgerSyncServiceResult.ConflictMissing
-            LedgerSyncResolutionResult.Stale -> LedgerSyncServiceResult.ConflictStale
+        return withResourceLimits {
+            if (!accountService.canWriteCloudData(accountId)) return@withResourceLimits LedgerSyncServiceResult.DeletionPending
+            if (!isValidLedgerSyncResolveRequest(conflictId, expectedCanonicalVersion)) {
+                return@withResourceLimits LedgerSyncServiceResult.InvalidRequest
+            }
+            when (val result = store.resolve(accountId, conflictId, expectedCanonicalVersion, choice, clock.millis())) {
+                is LedgerSyncResolutionResult.Resolved -> LedgerSyncServiceResult.Success(
+                    LedgerSyncResolveConflictResponseContract(result.record)
+                )
+                LedgerSyncResolutionResult.Missing -> LedgerSyncServiceResult.ConflictMissing
+                LedgerSyncResolutionResult.Stale -> LedgerSyncServiceResult.ConflictStale
+            }
         }
     }
 
     fun deleteForAccount(accountId: Long) = store.deleteForAccount(accountId)
 
+    private inline fun <T> withResourceLimits(action: () -> LedgerSyncServiceResult<T>): LedgerSyncServiceResult<T> =
+        try { action() } catch (error: SyncResourceLimitException) { LedgerSyncServiceResult.ResourceLimited(error.errorCode) }
 
     companion object {
         fun fromEnvironment(

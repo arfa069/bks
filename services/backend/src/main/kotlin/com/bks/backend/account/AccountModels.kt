@@ -100,5 +100,6 @@ data class StoredOneTimeTicket(
     val accountId: Long? = null,
     val payloadJson: String,
     val expiresAtMillis: Long,
-    val usedAtMillis: Long? = null
+    val usedAtMillis: Long? = null,
+    val relatedAccountId: Long? = null
 )

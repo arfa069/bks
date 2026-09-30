@@ -94,11 +94,18 @@ class HttpLedgerSyncRepository(
         token: String,
         deviceId: String,
         cursor: Long
+    ): LedgerSyncRemoteResult<LedgerSyncPullResult> = pull(token, deviceId, cursor, "")
+
+    override suspend fun pull(
+        token: String,
+        deviceId: String,
+        cursor: Long,
+        conflictCursor: String?
     ): LedgerSyncRemoteResult<LedgerSyncPullResult> = post(
         "/account/ledger-sync/pull",
         token,
         LedgerSyncJsonContracts.encodePullRequest(
-            LedgerSyncPullRequestContract(deviceId, cursor, LEDGER_SYNC_MAX_BATCH_SIZE)
+            LedgerSyncPullRequestContract(deviceId, cursor, LEDGER_SYNC_MAX_BATCH_SIZE, conflictCursor)
         ),
         { LedgerSyncJsonContracts.parsePullResponse(it).toDomain() }
     )

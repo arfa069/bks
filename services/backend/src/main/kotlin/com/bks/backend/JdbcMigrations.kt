@@ -688,6 +688,15 @@ val allBackendMigrations = listOf(
             "CREATE INDEX ledger_sync_records_business_key_idx " +
                 "ON ledger_sync_records(account_id, entity_type, business_key, entity_id)"
         )
+    ),
+    Migration(
+        version = 15,
+        statements = listOf(
+            "ALTER TABLE accounts ADD COLUMN authorization_version BIGINT NOT NULL DEFAULT 0",
+            "ALTER TABLE account_one_time_tickets ADD COLUMN related_account_id BIGINT",
+            "CREATE INDEX account_tickets_related_account_idx ON account_one_time_tickets(related_account_id)",
+            "CREATE INDEX ledger_sync_conflicts_page_idx ON ledger_sync_conflicts(account_id, resolved, conflict_id)"
+        )
     )
 )
 
