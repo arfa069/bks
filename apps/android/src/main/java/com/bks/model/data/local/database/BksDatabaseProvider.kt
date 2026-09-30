@@ -29,7 +29,8 @@ object BksDatabaseProvider {
                     BksDatabase.MIGRATION_9_10,
                     BksDatabase.MIGRATION_10_11,
                     BksDatabase.MIGRATION_11_12,
-                    BksDatabase.MIGRATION_12_13
+                    BksDatabase.MIGRATION_12_13,
+                    BksDatabase.MIGRATION_13_14
                 )
                 .addCallback(DEFAULT_CATEGORIZATION_RULES_CALLBACK)
                 .build()

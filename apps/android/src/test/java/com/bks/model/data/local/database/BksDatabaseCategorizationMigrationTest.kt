@@ -34,11 +34,13 @@ class BksDatabaseCategorizationMigrationTest {
         }
         current.close()
         context.openOrCreateDatabase(databaseName, Context.MODE_PRIVATE, null).use { versionTwelve ->
+            restoreVersionThirteenSyncTables(versionTwelve)
             versionTwelve.execSQL("PRAGMA user_version = 12")
         }
 
         val migrated = Room.databaseBuilder(context, BksDatabase::class.java, databaseName)
             .addMigrations(BksDatabase.MIGRATION_12_13)
+            .addMigrations(BksDatabase.MIGRATION_13_14)
             .allowMainThreadQueries()
             .build()
         val rules = runBlocking { migrated.categorizationRuleDao().listRules() }

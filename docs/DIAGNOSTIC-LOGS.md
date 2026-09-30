@@ -7,6 +7,7 @@
 - Debug 默认开启，并在“我的”总览的“合规与隐私”下方直接显示独立“诊断日志”入口和页面；Release 默认关闭且始终不显示该入口或页面。
 - 自动记账每次实际采集批次只记录一条诊断事件。支付宝批次保存 session、采集来源、系统事件原始时间、callback 入口、Coordinator 接收与实际采集时间、framework/基类/Coordinator/采集队列分段延迟、触发与根窗口、根选择来源、根/节点数量、查询/遍历/识别/持久化耗时、现有采集上限内的完整可读正文和最终结果/原因；非支付宝批次只保存相同的元数据，不保存页面正文。
 - Coordinator、无障碍 Service、自动记账开关和 App 前后台变化逐条记录，Service 生命周期包含 `processStartElapsedMs` 进程启动标识；每秒事件 wave 区分 all/eligible/filtered callback，并汇总窗口、实际采集、失败和最大分段延迟。独立工作线程与主线程双探针每 2 秒运行一次，正常时不写日志，仅当实际调度比预期晚至少 2 秒时记录异常延迟。
+- 支付确认浮层的 `bill_review_overlay` 逐条记录 `requested`、`waiting`、`shown`、`skipped`、`failed` 和 `closed`，不参与普通事件的 5 秒合并。使用稳定候选 ID 的 SHA-256 摘要前 12 字节作为 `requestId`/trace 关联，附支付来源、请求至当前阶段的耗时、固定原因和异常类型；不保存候选 ID 原文、金额、商户、备注、页面正文或异常 message。每段暂不可判定的等待只记录一次，100 ms 前台重查不逐次写日志。沿用诊断开关及最佳努力旁路，关闭诊断或写入失败不影响候选入库、通知和弹框。
 - 应用异常可以保留完整异常信息。密码、验证码、Token、Cookie、Authorization、API Key、备份口令、签名私钥、微信 code/票据、OpenID 和 UnionID 等认证秘密或身份标识始终在写入前清除或替换为 `[REDACTED]`。
 - 日志不上传后端，也不进入账本备份或 Android 系统备份。
 
@@ -23,6 +24,7 @@ yyyy-MM-dd HH:mm:ss | stage=capture | session=4 | event=WINDOW_STATE_CHANGED×1 
 - `event` 汇总本批次实际触发的无障碍事件类型和次数；`trigger` 区分首采、尾沿、最迟补采和持久化后的延迟补采；`rootBy` 为 `event`、`active` 或 `none`，`allRoots` 固定为 `0`；`nodes` 达到上限时以 `+` 标记；`result` 显示新增成功、未新增原因或失败原因。
 - `AccessibilityEvent.eventTime` 与 `SystemClock.uptimeMillis()` 使用同一单调时钟基准。`frameworkDeliveryMs` 是事件产生至 callback 入口，`superDurationMs` 是基类处理，`coordinatorDelayMs` 是基类返回至 Coordinator 接收；兼容字段 `deliveryDelayMs` 仍表示事件产生至 Coordinator 接收。`eventAtFirst/eventAtLast` 由 callback 墙上时间反推；`queueDelayMs` 从该采集来源的预定执行点计算，避免把 500 ms 静默等待误算成主线程排队。
 - `runtime | event=DISPATCH_DELAY` 的 `main_thread_paused` 表示工作线程正常而主线程延迟，`process_paused` 表示工作探针本身也延迟，`device_sleep` 表示 elapsed realtime 延迟但 uptime 正常。双探针都正常而 capture/wave 的 `frameworkDeliveryMs` 很高时，延迟位于 Android Accessibility framework 投递 callback 之前。
+- `overlay | event=... | requestId=... | paymentSource=... | durationMs=...` 可串联一次提示。`application_root_unavailable`/`application_window_unavailable`/`overlay_parent_unavailable`/`system_window`/`settings_unavailable` 表示有限等待；`foreground_timeout`、`payment_app_left`、`device_locked`、`automatic_disabled`、`prompt_disabled`、`screen_off` 和 `service_closed` 表示请求终止；`candidate_unavailable`/`candidate_stale` 表示候选已不可展示；`load_failed`/`add_view_failed` 附 `errorClass`。确认、稍后、关闭及返回分别记录关闭原因，不把留在待确认队列的候选当作已入账。
 - 支付宝批次的 `text` 直接显示完整采集正文；非支付宝批次的 `text` 为空。页面仍支持级别、组件以及事件、原因、关联 ID 和正文的统一文本筛选。
 - 从进入诊断页到离开诊断页，窗口全程启用 `FLAG_SECURE`，禁止系统截图或录屏；页面不再通过遮罩或二次确认隐藏正文。
 - 关闭开关只停止写入新事件，不删除历史。

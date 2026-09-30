@@ -109,7 +109,12 @@ class LocalDataBackupRepositoryTest {
         RoomPreferencesRepository(database).clearLocalData()
         backupRepository.importEncryptedBackup(backup, PASSPHRASE)
 
-        assertEquals(expected, readSnapshot())
+        val restored = readSnapshot()
+        assertEquals(
+            expected.copy(fundingAccounts = expected.fundingAccounts.map { it.copy(syncId = null) }),
+            restored.copy(fundingAccounts = restored.fundingAccounts.map { it.copy(syncId = null) })
+        )
+        assertTrue(restored.fundingAccounts.all { it.syncId != null })
 
         val ledgerRepository = TestLedgerRepository(database)
         val preferencesRepository = RoomPreferencesRepository(database)
@@ -213,6 +218,23 @@ class LocalDataBackupRepositoryTest {
         )
         assertTrue(database.ledgerSyncDao().observeConflicts().first().isEmpty())
         assertTrue(database.fundingAccountDao().getAllFundingAccounts().all { it.syncId != null })
+    }
+
+    @Test
+    fun disabledSyncBackupRestoresUsableFundingIdentityForEditsAndDefault() = runBlocking {
+        populateDatabase()
+        val backup = backupRepository.exportEncryptedBackup(PASSPHRASE)
+        backupRepository.importEncryptedBackup(backup, PASSPHRASE)
+        val account = database.fundingAccountDao().getAllFundingAccounts().single()
+        assertNotNull(account.syncId)
+        val repository = TestLedgerRepository(database)
+
+        val renamed = repository.updateFundingAccount(account.id, "改名后钱包", PaymentSource.WECHAT)
+        repository.setDefaultFundingAccount(account.id)
+
+        assertEquals(account.syncId, renamed.syncId)
+        assertEquals(account.syncId, repository.getDefaultFundingAccountSyncId())
+        assertEquals(0, database.ledgerSyncDao().outboxCount())
     }
 
     @Test

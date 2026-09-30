@@ -20,7 +20,8 @@ enum class BillSyncFailureReason(val code: String) {
     DirectionConflict("direction_conflict"),
     AmountMissing("amount_missing"),
     AmountConflict("amount_conflict"),
-    ContextMissing("context_missing")
+    ContextMissing("context_missing"),
+    TransactionTimeInvalid("transaction_time_invalid")
 }
 
 internal data class BillPageParseResult(
@@ -82,6 +83,15 @@ class BillPageParser {
             else -> "支出"
         }
         val transactionTime = TRANSACTION_TIME_REGEX.find(normalizedText)?.value
+            ?: lines.withIndex().firstNotNullOfOrNull { (index, line) ->
+                TRANSACTION_TIME_LABELS.firstNotNullOfOrNull { label ->
+                    line.takeIf { it.startsWith(label) }
+                        ?.removePrefix(label)?.trimStart(' ', ':', '：')
+                        ?.takeIf(String::isNotBlank)
+                        ?: line.takeIf { it.trimEnd(':', '：') == label }
+                            ?.let { lines.getOrNull(index + 1) }
+                }
+            }
             ?: fallbackTransactionTimeText
         return BillPageParseResult(
             entries = listOf(
@@ -222,6 +232,7 @@ private val MERCHANT_WHITESPACE_REGEX = Regex("[\\s\\u3000]+")
 private val TRANSACTION_TIME_REGEX = Regex(
     "\\d{4}[-/.年]\\d{1,2}[-/.月]\\d{1,2}(?:日)?\\s+\\d{1,2}:\\d{2}(?::\\d{2})?"
 )
+private val TRANSACTION_TIME_LABELS = listOf("交易时间", "创建时间", "支付时间", "付款时间")
 private val COMPLETED_STATUS = listOf(
     "支付成功", "付款成功", "交易成功", "收款成功", "收款到账", "已收款",
     "已支付", "扣款成功", "退款成功", "退款到账", "交易完成", "已完成"

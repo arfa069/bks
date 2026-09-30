@@ -124,7 +124,7 @@ class LedgerSyncCoordinator(
                 result.toOperationFailure()
             }
             is LedgerSyncRemoteResult.Success -> {
-                localStore.resolved(result.value, conflictId)
+                localStore.resolved(result.value, conflictId, choice)
                 LedgerSyncOperationResult.Success(Unit)
             }
         }
@@ -223,10 +223,15 @@ class LedgerSyncCoordinator(
         var offset = 0
         var cursor = 0L
         while (true) {
-            when (val page = repository.snapshot(token, offset)) {
+            when (val page = repository.snapshot(token, offset, cursor.takeIf { offset > 0 })) {
                 is LedgerSyncRemoteResult.Failure -> return page.toOperationFailure()
                 is LedgerSyncRemoteResult.Success -> {
                     records += page.value.records
+                    if (offset > 0 && cursor != page.value.currentCursor) {
+                        return LedgerSyncOperationResult.Failure(
+                            "SYNC_SNAPSHOT_CHANGED", "账本快照分页游标不一致，请重试", true
+                        )
+                    }
                     cursor = page.value.currentCursor
                     offset = page.value.nextOffset ?: break
                 }

@@ -64,7 +64,7 @@ View → ViewModel → Model Domain
 
 当前 Android 组件 FQCN 为 `com.bks.view.app.MainActivity`、`com.bks.model.platform.app.BksApplication`、`com.bks.model.platform.billsync.BillSyncAccessibilityService` 和 `com.bks.model.platform.sync.LedgerSyncWorker`。各构建变体的 `${applicationId}.wxapi.WXEntryActivity` 是微信 SDK 要求的唯一包结构例外。
 
-Room 数据库仍为 `bks.db`、schema 版本为 13；schema 历史位于 `apps/android/schemas/com.bks.model.data.local.database.BksDatabase/`。同步使用 v2 WorkManager 唯一名称，Runtime 启动时取消旧名称后再按 Session/eligibility gate 调度。
+Room 数据库仍为 `bks.db`、schema 版本为 14；schema 历史位于 `apps/android/schemas/com.bks.model.data.local.database.BksDatabase/`。同步使用 v2 WorkManager 唯一名称，Runtime 启动时取消旧名称后再按 Session/eligibility gate 调度。
 
 本地账本由 `RoomLedgerRepository` 直接实现领域 `LedgerRepository` 并只向上返回 `LedgerSnapshot` 与领域模型；`RoomLedgerBookStore`、`RoomLedgerEntryStore`、`RoomFundingAccountStore` 是仅在 data 层协作的 Entity Store。待确认生命周期由独立的 `RoomReviewQueueRepository` 拥有，它直接执行 Pending/Ignored/ledger/outbox 跨表事务，只复用必要 Store，不依赖账本聚合实现。
 
@@ -254,7 +254,7 @@ Ktor 服务构成：
 - **设备服务 (Device Service)**：已注册设备及设备状态管理。
 - **云端配置服务 (Cloud Config Service)**：同意状态、功能开关、AI 设置及注销冷静期状态。
 - **AI 分类代理服务 (AI Categorization Service)**：向 AI 服务商转发请求并保留内测日志。
-- **账本同步服务 (Ledger Sync Service)**：提供初始化、分页快照、幂等推送、游标增量拉取和冲突解决，并按 `accountId` 隔离。
+- **账本同步服务 (Ledger Sync Service)**：提供初始化、分页快照、幂等推送、游标增量拉取和冲突解决，并按 `accountId` 隔离。分页快照首页固定 revision 游标，后续页按该游标读取历史记录；完成快照后从同一游标拉取增量。服务端同账号同步写入与账号合并共用账号行锁，保证 revision 的提交顺序。旧客户端未传快照游标时仍可按原请求读取最新页。
 - **账号注销服务 (Account Deletion Service)**：注销申请、冷静期状态管理、取消注销及最终清理任务。
 - **合规服务 (Compliance Service)**：提供隐私政策、收集清单、第三方清单及权限说明。
 
@@ -324,6 +324,8 @@ Session 与传输边界：
 - 执行清理时：以幂等方式先删除 AI 日志、云端配置和全部同步 Profile/记录/增量/幂等结果/冲突；仅当清理成功后，才删除账号、设备及 Session。清理失败将保留等待中账号以便后续重试。
 - 清除所有本地账本仍属于独立的受保护本地数据操作。
 
+设备端同步 outbox 冻结已排队的 mutation ID、payload 与 base version，用同一内容进行失败重试；后续本机编辑保存在正式表及 Room v14 的 newer-change 标记。服务端确认后按确认版本重排新 mutation；冲突期间保留新编辑作为候选，用户选择候选后再按已解决版本上传。拉取期间已有待上传编辑或删除时，旧云端记录不覆盖本机意图。关闭同步后导入旧版加密备份仍会补齐资金账户稳定 sync ID，默认资金账户的本机选择在账号未验证或离线时进入对应账号 pending cache，恢复验证后重试云端写入。
+
 ## 9. 权限架构 (Permission Architecture)
 
 自动记账页面分别追踪用户意图开关、无障碍授权状态、服务实时连接状态和公开 API 可读取的系统电池优化豁免状态。Activity 恢复时刷新系统状态；权限或连接断开不反写用户开关。厂商自启动没有可靠公开查询 API，因此页面只提供诚实的未知状态和受限系统设置跳转；不使用隐藏 API，也不直接请求电池优化白名单。
@@ -332,22 +334,24 @@ Session 与传输边界：
 - 现行判断条件统一记录在[通用交易识别规则](./PAYMENT-RECOGNITION-RULES.md)。
 - Service 排除 BKS 自身，只读取可见、非密码、非可编辑文字，限制 512 节点、24 层和 16 KiB。
 - Service 不点击、不滚动、不启动应用。自动采集不截图、不执行 OCR，候选事件与最终活动根节点接纳支付宝和微信；微信还通过 `WechatPaymentWindowGate` 验证同一窗口的原生支付 UI 状态，聊天、未知窗口和通用 WebView 不因包含支付文字而放行，服务会话结束时清除准入状态。验证后的根节点包名映射为支付来源，并继续决定诊断批次是否保存正文。新增候选可通过由 View 层实现的无障碍浮层确认，沿用待确认入账事务。手动补录采用下面的独立会话和读字优先流程。
+- 浮层 host 只消费新插入的自动候选，按稳定 ID 去重并逐笔展示；不恢复历史弹框。`BillReviewForegroundReader` 只查询当前窗口类型、层级、父窗口和根包名，不遍历正文；无待展示/编辑请求时不查询窗口。窗口事件仅触发核实，IME、自身浮层和其分类菜单子窗不覆盖来源 application 判断，无法读取最高 application 时不回退到下层支付窗口。暂未知状态单段最多等待 2 秒，保留已展示编辑；明确离开、锁屏、禁用或断连终止本次提示。异步加载与 attach 前以同一请求身份重新核实门禁及待确认有效性，阻止陈旧结果复活；确认仍复用稳定 ID 的既有入账事务。
 
 ### 历史账单补录
 
 - `BksBillBackfillRoute → BillBackfillViewModel → BillBackfillGateway / BillBackfillCoordinator` 管理用户选择、开始、结束、计数和十分钟时限。会话仅存于应用进程内，无障碍断连即结束，不修改自动记账用户开关。
-- `BillBackfillCaptureRuntime` 属于服务生命周期，每 800 ms 检查当前所选来源窗口，优先使用 `BillBackfillParser` 解析可见文字。已能解析时绝不调用 OCR；不足时仅安全账单详情可调用 `BillBackfillOcr`，最多每五秒一次，同一页面修订成功识别后不重复截图。
+- `BillBackfillCaptureRuntime` 属于服务生命周期，每 800 ms 检查当前所选来源窗口，优先使用 `BillBackfillParser` 解析可见文字。微信在读取任何正文之前，须由同一活动窗口的原生账单详情类名和窗口 ID 取得准入；聊天、未知类名与 WebView 即使包含完整账单文字也不读取、不截图。支付宝仍使用原有补录准入。已能解析时绝不调用 OCR；不足时仅安全账单详情可调用 `BillBackfillOcr`，最多每五秒一次，同一页面修订成功识别后不重复截图。
 - 截图前后及 OCR 完成后检查会话、来源、窗口和页面修订；锁屏、可见输入框、非账单页面和安全窗口均不进入 OCR。Android 14+ 使用窗口截图，11–13 使用屏幕截图，10 仅读字。Bitmap / HardwareBuffer / TextRecognizer 在结束或异步任务完成时释放，图片和原文不落盘。
 - `BillBackfillParser` 必须取得真实交易时间、完成状态、商户、金额和无冲突方向，生成稳定 `backfill-` SHA-256 ID 和 `BILL_SYNC` 来源原因。`BillSyncCaptureProcessor.persist` 复用分类、串行采集锁、Room 去重和通知派发；结果只进入待确认。
 - 结束操作先关闭新采集准入，再等待已开始的持久化完成并汇总计数。旧 session 的识别结果不会写入新 session；本机数据替换开始前结束补录。补录所选来源暂不进入自动采集入口，避免两个流程同时采集同一页面。
 - 付款发起、密码输入、待支付、处理中、失败、取消以及金额/方向冲突优先拒绝。
 - Manifest 保持 `exported=false`，无 `packageNames` 和 `canTakeScreenshot`；微信包查询仅供微信登录。
+- 微信原生详情类名列表基于当前原生钱包/商城包命名及本地回归样例；未知类名和 WebView 保守拒绝。真实微信安装版本的历史详情页兼容性仍需真机核实，单测仅验证读取前准入和 OCR/重连时序。
 
 ## 10. 敏感诊断日志 (Sensitive Diagnostic Logging)
 
 运维指南见 [DIAGNOSTIC-LOGS.md](./DIAGNOSTIC-LOGS.md)。
 
-- 诊断模块（`model/domain/diagnostics`、`model/data/local/diagnostics`、`viewmodel/diagnostics`、`view/diagnostics`）拥有事件契约、认证秘密脱敏、256 KiB 事件上限、普通事件 5 秒抑制、UTF-8 明文 `.log` 分段、查询、清除及无口令明文导出能力；自动记账批次事件不参与 5 秒抑制。
+- 诊断模块（`model/domain/diagnostics`、`model/data/local/diagnostics`、`viewmodel/diagnostics`、`view/diagnostics`）拥有事件契约、认证秘密脱敏、256 KiB 事件上限、普通事件 5 秒抑制、UTF-8 明文 `.log` 分段、查询、清除及无口令明文导出能力；自动记账批次和浮层生命周期事件不参与 5 秒抑制。浮层只记录候选 ID 摘要、来源、耗时、固定原因及异常类型，等待轮询不逐次记录，不保存交易字段或异常 message。
 - 自动记账模块（`model/domain/billsync`、`model/application/billsync`、`model/platform/billsync`）将同一包名/窗口在 500 ms 稳定窗口内收到的无障碍事件合并为一次实际采集批次，并在采集或处理得到最终结果后只写一条诊断事件。事件包含秒级时间、各事件类型次数、实际遍历节点数和新增成功/未新增/失败原因。
 - 支付宝实际采集批次携带现有 512 节点、24 层、16 KiB 采集边界内的完整可读正文；非支付宝批次的正文为空，只保存元数据。两类事件均在写入前清除认证秘密。
 - 每个事件以一行 JSON 编码写入 `noBackupFilesDir/diagnostics` 下的 UTF-8 明文 `.log`。每段最多 1 MiB，现行分段总量最多 10 MiB；仅在超过总上限时滚动删除最旧分段。

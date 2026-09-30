@@ -60,6 +60,8 @@ internal class AccountCloudSettingsCoordinator(
     private var generation = 0L
     private var defaultFundingGeneration = 0L
     private var activeTokenScope: TokenScope? = null
+    private var activeAccountKey: String? = null
+    private var accountIdentityGeneration = 0L
     private val mutableState = MutableStateFlow(AccountCloudSettingsState())
 
     val state: StateFlow<AccountCloudSettingsState> = mutableState.asStateFlow()
@@ -109,17 +111,21 @@ internal class AccountCloudSettingsCoordinator(
     ): AccountCloudSettingsOperationResult {
         var syncId: String? = null
         val mutationScope = defaultFundingMutex.withLock {
+            val identity = synchronized(stateLock) { activeAccountKey to accountIdentityGeneration }
             fundingAccountRepository.setDefaultFundingAccount(fundingAccountId)
             syncId = fundingAccountRepository.getDefaultFundingAccountSyncId()
-            val tokenScope = synchronized(stateLock) {
-                val current = activeTokenScope
-                    ?: return@withLock null
+            val (accountKey, tokenScope) = synchronized(stateLock) {
+                if (identity != (activeAccountKey to accountIdentityGeneration)) {
+                    return@withLock null
+                }
                 defaultFundingGeneration += 1
-                DefaultFundingMutationScope(current, defaultFundingGeneration)
+                activeAccountKey to activeTokenScope?.let {
+                    DefaultFundingMutationScope(it, defaultFundingGeneration)
+                }
             }
-            tokenScope.tokenScope.accountKey?.let { accountKey ->
+            accountKey?.let {
                 preferencesRepository.cacheDefaultFundingAccount(
-                    accountKey = accountKey,
+                    accountKey = it,
                     syncId = syncId,
                     pendingUpload = true
                 )
@@ -177,6 +183,9 @@ internal class AccountCloudSettingsCoordinator(
             generation += 1
             defaultFundingGeneration += 1
             val signedIn = sessionState.session as? AccountSession.SignedIn
+            val accountKey = signedIn?.cloudConfigAccountKey()
+            if (activeAccountKey != accountKey) accountIdentityGeneration += 1
+            activeAccountKey = accountKey
             activeTokenScope = signedIn
                 ?.takeIf {
                     sessionState.runtimeState.cloudWritesAllowed &&

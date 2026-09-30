@@ -14,6 +14,9 @@ import androidx.test.core.app.ApplicationProvider
 import com.bks.model.domain.sync.LedgerSyncEntityType
 import com.bks.model.domain.sync.LedgerSyncMutationResult
 import com.bks.model.domain.sync.LedgerSyncPayload
+import com.bks.model.domain.sync.LedgerSyncRecord
+import com.bks.model.domain.sync.LedgerSyncConflict
+import com.bks.model.domain.sync.LedgerSyncConflictChoice
 import com.bks.model.data.local.database.BksDatabase
 import com.bks.model.data.local.database.CategoryEntity
 import com.bks.model.data.local.database.FundingAccountEntity
@@ -24,6 +27,7 @@ import com.bks.model.data.local.sync.LocalSyncMutationRecorder
 import com.bks.model.domain.ledger.PaymentSource
 import com.bks.model.domain.ledger.TransactionKind
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -91,7 +95,7 @@ class LedgerSyncOutboxTest {
     }
 
     @Test
-    fun repeatedLocalEditUpdatesSingleDurableMutationToLatestPayload() = runBlocking {
+    fun repeatedLocalEditKeepsOriginalMutationForIdempotentRetry() = runBlocking {
         store.enable("profile-a")
         val recorder = LocalSyncMutationRecorder(database, { NOW }) { "mutation-stable" }
         val first = CategoryEntity("food", "餐饮", TransactionKind.EXPENSE, 1, true, NOW)
@@ -102,7 +106,8 @@ class LedgerSyncOutboxTest {
 
         val mutation = store.listMutations(100).single()
         assertEquals("mutation-stable", mutation.mutationId)
-        assertEquals(9, (mutation.payload as LedgerSyncPayload.Category).sortOrder)
+        assertEquals(1, (mutation.payload as LedgerSyncPayload.Category).sortOrder)
+        assertTrue(database.ledgerSyncDao().getOutbox("mutation-stable")!!.hasNewerLocalChange)
     }
 
     @Test
@@ -159,6 +164,154 @@ class LedgerSyncOutboxTest {
         assertEquals(3L, metadata?.serverVersion)
         assertFalse(metadata?.blockedByConflict ?: true)
     }
+
+    @Test
+    fun acceptedInFlightEditQueuesLatestPayloadWithAcknowledgedBaseVersion() = runBlocking {
+        store.enable("profile-a")
+        val recorder = LocalSyncMutationRecorder(database, { NOW }) { "edit-${++nextId}" }
+        val first = CategoryEntity("food", "餐饮", TransactionKind.EXPENSE, 1, true, NOW)
+        database.categoryDao().upsert(first)
+        recorder.record(first)
+        val sent = store.listMutations(1).single()
+        val latest = first.copy(sortOrder = 9)
+        database.categoryDao().upsert(latest)
+        recorder.record(latest)
+
+        assertEquals(sent, store.listMutations(1).single())
+        store.applyPushResults(listOf(accepted(sent.mutationId, 1)))
+        store.reconcile()
+
+        val next = store.listMutations(1).single()
+        assertTrue(next.mutationId != sent.mutationId)
+        assertEquals(1L, next.baseVersion)
+        assertEquals(9, (next.payload as LedgerSyncPayload.Category).sortOrder)
+        assertEquals(1, (com.bks.api.LedgerSyncJsonContracts.parsePayload(
+            com.bks.api.LedgerSyncEntityTypeContract.CATEGORY,
+            database.ledgerSyncDao().getMetadata("CATEGORY", "food")!!.syncedPayload!!
+        ) as com.bks.api.LedgerSyncPayloadContract.Category).sortOrder)
+    }
+
+    @Test
+    fun failedRequestRetryKeepsOriginalIdAndDeletionAfterAcceptance() = runBlocking {
+        store.enable("profile-a")
+        val recorder = LocalSyncMutationRecorder(database, { NOW }) { "retry-${++nextId}" }
+        val first = CategoryEntity("food", "餐饮", TransactionKind.EXPENSE, 1, true, NOW)
+        database.categoryDao().upsert(first)
+        recorder.record(first)
+        val original = store.listMutations(1).single()
+        database.categoryDao().upsert(first.copy(sortOrder = 5))
+        recorder.record(first.copy(sortOrder = 5))
+        assertEquals(original, store.listMutations(1).single())
+
+        store.applyPushResults(listOf(accepted(original.mutationId, 1)))
+        store.reconcile()
+        val edited = store.listMutations(1).single()
+        assertEquals(5, (edited.payload as LedgerSyncPayload.Category).sortOrder)
+        database.categoryDao().deleteById("food")
+        recorder.recordDelete(com.bks.api.LedgerSyncEntityTypeContract.CATEGORY, "food")
+        assertEquals(edited.mutationId, store.listMutations(1).single().mutationId)
+        store.applyPushResults(listOf(accepted(edited.mutationId, 2)))
+        store.reconcile()
+        val deleted = store.listMutations(1).single()
+        assertTrue(deleted.deleted)
+        assertEquals(2L, deleted.baseVersion)
+    }
+
+    @Test
+    fun conflictAfterInFlightEditPreservesLatestCandidateAndQueuesItAfterResolution() = runBlocking {
+        store.enable("profile-a")
+        val recorder = LocalSyncMutationRecorder(database, { NOW }) { "conflict-${++nextId}" }
+        val first = CategoryEntity("food", "餐饮", TransactionKind.EXPENSE, 1, true, NOW)
+        database.categoryDao().upsert(first)
+        recorder.record(first)
+        val sent = store.listMutations(1).single()
+        val latest = first.copy(sortOrder = 9)
+        database.categoryDao().upsert(latest)
+        recorder.record(latest)
+        val canonical = categoryRecord(2, 3, "food", 4)
+        store.applyPushResults(listOf(
+            LedgerSyncMutationResult(sent.mutationId, false, null, null, "conflict-1")
+        ))
+        assertTrue(store.listMutations(1).isEmpty())
+        store.applyRemote(listOf(canonical), listOf(
+            LedgerSyncConflict("conflict-1", LedgerSyncEntityType.CATEGORY, "food", 2, false,
+                canonical.payload, false, sent.payload, NOW)
+        ))
+        assertEquals(9, database.categoryDao().getCategory("food")!!.sortOrder)
+        assertEquals(9, (store.conflicts.first().single().candidatePayload as LedgerSyncPayload.Category).sortOrder)
+
+        store.resolved(categoryRecord(3, 4, "food", 1), "conflict-1", LedgerSyncConflictChoice.CANDIDATE)
+        val afterResolution = store.listMutations(1).single()
+        assertEquals(3L, afterResolution.baseVersion)
+        assertEquals(9, (afterResolution.payload as LedgerSyncPayload.Category).sortOrder)
+        assertEquals(9, database.categoryDao().getCategory("food")!!.sortOrder)
+    }
+
+    @Test
+    fun rejectedCanonicalRemapRetainsBlockedOutboxUnderCanonicalIdentity() = runBlocking {
+        store.enable("profile-a")
+        val recorder = LocalSyncMutationRecorder(database, { NOW }) { "canonical-${++nextId}" }
+        val local = CategoryEntity("local-food", "餐饮", TransactionKind.EXPENSE, 1, true, NOW)
+        database.categoryDao().upsert(local)
+        recorder.record(local)
+        val sent = store.listMutations(1).single()
+
+        store.applyPushResults(listOf(
+            LedgerSyncMutationResult(sent.mutationId, false, null, null, "canonical-conflict", "cloud-food")
+        ))
+
+        assertEquals("cloud-food", database.ledgerSyncDao().getOutbox(sent.mutationId)?.entityId)
+        assertTrue(store.listMutations(1).isEmpty())
+        val canonical = categoryRecord(2, 2, "cloud-food", 3)
+        store.applyRemote(listOf(canonical), listOf(
+            LedgerSyncConflict("canonical-conflict", LedgerSyncEntityType.CATEGORY, "cloud-food", 2,
+                false, canonical.payload, false,
+                (sent.payload as LedgerSyncPayload.Category).copy(id = "cloud-food"), NOW)
+        ))
+        assertTrue(store.listMutations(1).isEmpty())
+        assertEquals("cloud-food", store.conflicts.first().single().entityId)
+        assertEquals(3, database.categoryDao().getCategory("cloud-food")?.sortOrder)
+    }
+
+    @Test
+    fun pristineDefaultConflictDoesNotDiscardInFlightUserEdit() = runBlocking {
+        store.enable("profile-a")
+        val recorder = LocalSyncMutationRecorder(database, { NOW }) { "default-${++nextId}" }
+        val original = com.bks.model.domain.ledger.DefaultCategories.systemDefaults(NOW + 1_000)
+            .first { it.id == "food" }
+        val first = CategoryEntity(
+            original.id, original.name, original.kind, original.sortOrder,
+            original.isSystem, original.createdAtEpochMillis
+        )
+        database.categoryDao().upsert(first)
+        recorder.record(first)
+        val sent = store.listMutations(1).single()
+        val edited = first.copy(sortOrder = 99)
+        database.categoryDao().upsert(edited)
+        recorder.record(edited)
+        val canonical = categoryRecord(2, 2, "food", first.sortOrder)
+        store.applyPushResults(listOf(
+            LedgerSyncMutationResult(sent.mutationId, false, null, null, "generated-conflict")
+        ))
+        store.applyRemote(listOf(canonical), listOf(
+            LedgerSyncConflict("generated-conflict", LedgerSyncEntityType.CATEGORY, "food", 2, false,
+                (sent.payload as LedgerSyncPayload.Category).copy(createdAtMillis = NOW),
+                false, sent.payload, NOW)
+        ))
+
+        assertEquals(99, database.categoryDao().getCategory("food")?.sortOrder)
+        assertEquals(99, (store.conflicts.first().single().candidatePayload as LedgerSyncPayload.Category).sortOrder)
+        assertTrue(database.ledgerSyncDao().getMetadata("CATEGORY", "food")?.blockedByConflict == true)
+        assertTrue(store.listMutations(1).isEmpty())
+    }
+
+    private fun accepted(id: String, version: Long) = LedgerSyncMutationResult(
+        id, true, version, version, null
+    )
+
+    private fun categoryRecord(version: Long, revision: Long, id: String, sortOrder: Int) =
+        LedgerSyncRecord(LedgerSyncEntityType.CATEGORY, id, version, revision, false,
+            LedgerSyncPayload.Category(id, "餐饮", TransactionKind.EXPENSE.name, sortOrder, true, NOW))
 
     private fun localBook() = LedgerBookEntity("book-local", "本机账本", NOW)
 

@@ -5,11 +5,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.provider.Settings
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
+import com.bks.model.domain.diagnostics.DiagnosticRecorder
+import com.bks.model.domain.diagnostics.NoOpDiagnosticRecorder
+import com.bks.model.domain.ledger.CaptureReason
 import com.bks.model.domain.ledger.PaymentSource
 import com.bks.model.domain.ledger.PendingEntry
 import com.bks.model.domain.ledger.LedgerRepository
@@ -21,33 +24,46 @@ import com.bks.viewmodel.billsync.BillReviewDraft
 import com.bks.viewmodel.billsync.BillReviewOverlayViewModel
 import com.bks.viewmodel.billsync.BillReviewSubmitResult
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 /** A focusable accessibility window so editing stays above the payment app. */
-@Suppress("TooManyFunctions")
-class AndroidBillReviewOverlayHost(
+@Suppress("TooManyFunctions", "LongParameterList")
+internal class AndroidBillReviewOverlayHost(
     private val service: BillSyncAccessibilityService,
     reviewQueueRepository: ReviewQueueRepository,
     ledgerRepository: LedgerRepository,
-    enabled: Flow<UserPreferences>,
-    overlayEnabled: StateFlow<Boolean>
+    private val enabled: Flow<UserPreferences>,
+    private val overlayEnabled: StateFlow<Boolean>,
+    private val diagnosticRecorder: DiagnosticRecorder = NoOpDiagnosticRecorder,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private val readForeground: () -> BillReviewForeground = BillReviewForegroundReader(service)::read,
+    private val uptimeMillis: () -> Long = SystemClock::uptimeMillis,
+    private val isLocked: () -> Boolean = {
+        service.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+    },
+    private val addWindow: (View, WindowManager.LayoutParams) -> Unit = { view, params ->
+        service.getSystemService(WindowManager::class.java).addView(view, params)
+    },
+    private val removeWindow: (View) -> Unit = {
+        service.getSystemService(WindowManager::class.java).removeViewImmediate(it)
+    }
 ) : BillReviewOverlayHost {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val viewModel = BillReviewOverlayViewModel(reviewQueueRepository, ledgerRepository)
-    private val windows = service.getSystemService(WindowManager::class.java)
-    private val keyguard = service.getSystemService(KeyguardManager::class.java)
-    private val queue = ArrayDeque<PendingEntry>()
+    private val queue = ArrayDeque<OverlayRequest>()
     private val seen = mutableSetOf<String>()
-    private var current: PendingEntry? = null
+    private var current: OverlayRequest? = null
     private var currentView: View? = null
-    private var activePaymentPackage: String? = null
-    private var automaticEnabled = false
+    private var automaticEnabled = (enabled as? StateFlow<UserPreferences>)?.value?.automaticBookkeepingEnabled
     private var promptEnabled = overlayEnabled.value
     private var closed = false
     private var submitting = false
@@ -55,7 +71,7 @@ class AndroidBillReviewOverlayHost(
     private val motion = BillReviewOverlayMotion()
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) dismissAll()
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) dismissAll("screen_off")
         }
     }
 
@@ -63,90 +79,179 @@ class AndroidBillReviewOverlayHost(
         runCatching { service.registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF)) }
         scope.launch { enabled.collect { value ->
             automaticEnabled = value.automaticBookkeepingEnabled
-            if (!automaticEnabled) dismissAll()
+            if (!value.automaticBookkeepingEnabled) dismissAll("automatic_disabled") else reconcile()
         } }
         scope.launch { overlayEnabled.collect { value ->
             promptEnabled = value
-            if (!value) dismissAll()
+            if (!value) dismissAll("prompt_disabled")
         } }
     }
 
     override fun offer(entries: List<PendingEntry>) {
         scope.launch {
-            if (closed) return@launch
-            if (!automaticEnabled || !promptEnabled || keyguard.isKeyguardLocked) return@launch
-            entries.filter { seen.add(it.id) }.forEach(queue::addLast)
-            showNext()
+            entries.filter { seen.add(it.id) }.forEach { entry ->
+                val request = OverlayRequest(entry, uptimeMillis())
+                record(request, "requested")
+                val reason = when {
+                    entry.captureReason != CaptureReason.ACCESSIBILITY_AUTO -> "not_automatic_capture"
+                    entry.source.paymentPackage() == null -> "unsupported_source"
+                    else -> disabledReason()
+                }
+                if (reason == null) queue.addLast(request) else record(request, "skipped", reason)
+            }
+            reconcile()
         }
     }
 
     override fun onWindowChanged(packageName: String?, ownActivity: Boolean) {
         scope.launch {
-            if (ownActivity) {
-                activePaymentPackage = null
-                dismissAll()
-                return@launch
-            }
-            if (closed || packageName == null) return@launch
-            if (packageName == service.packageName || packageName == keyboardPackage()) return@launch
-            if (packageName in PAYMENT_PACKAGES) {
-                if (activePaymentPackage != null && activePaymentPackage != packageName) dismissAll()
-                activePaymentPackage = packageName
-            } else {
-                activePaymentPackage = null
-                dismissAll()
-            }
+            // Event package/class can describe IME, System UI or our own overlay, or arrive late.
+            // Avoid querying windows on the idle path.
+            if (current != null || queue.isNotEmpty()) reconcile()
         }
     }
 
     override fun close() {
         closed = true
-        dismissAll()
+        dismissAll("service_closed")
         runCatching { service.unregisterReceiver(screenOffReceiver) }
         scope.cancel()
     }
 
-    private fun dismissAll() {
+    private fun dismissAll(reason: String) {
+        queue.forEach { record(it, "skipped", reason) }
         queue.clear()
-        removeCurrent()
+        removeCurrent(reason)
     }
 
-    private fun removeCurrent() {
+    private fun removeCurrent(reason: String) {
+        current?.let { request ->
+            record(request, if (currentView == null) "skipped" else "closed", reason)
+            request.loadJob?.cancel()
+            request.waitJob?.cancel()
+        }
+        current = null
         currentView?.let {
             motion.cancel(it)
-            runCatching { windows.removeViewImmediate(it) }
+            runCatching { removeWindow(it) }
         }
         currentView = null
-        current = null
         submitting = false
         dismissing = false
     }
 
-    private fun showNext() {
-        if (current != null || closed) return
-        if (!automaticEnabled || !promptEnabled || keyguard.isKeyguardLocked) return
-        val candidate = queue.removeFirstOrNull() ?: return
-        if (candidate.source.paymentPackage() != activePaymentPackage) {
-            showNext()
+    private fun disabledReason(): String? = when {
+        closed -> "service_closed"
+        automaticSetting() == false -> "automatic_disabled"
+        !promptEnabled || !overlayEnabled.value -> "prompt_disabled"
+        isLocked() -> "device_locked"
+        else -> null
+    }
+
+    private fun automaticSetting(): Boolean? =
+        (enabled as? StateFlow<UserPreferences>)?.value?.automaticBookkeepingEnabled ?: automaticEnabled
+
+    private fun reconcile() {
+        if (current == null) current = queue.removeFirstOrNull()
+        val request = current ?: return
+        val reason = disabledReason()
+        if (reason != null) {
+            dismissAll(reason)
             return
         }
-        current = candidate
-        scope.launch {
-            val draft = runCatching { viewModel.load(candidate) }.getOrNull()
-            if (current?.id != candidate.id) return@launch
-            if (draft == null) {
-                removeCurrent()
-                showNext()
-            } else {
-                show(draft)
+        if (automaticSetting() == null) {
+            waitForForeground(request, "settings_unavailable")
+            return
+        }
+        when (val foreground = readForeground()) {
+            is BillReviewForeground.Unknown -> waitForForeground(request, foreground.reason)
+            is BillReviewForeground.Application -> {
+                if (foreground.packageName != request.entry.source.paymentPackage()) {
+                    dismissAll("payment_app_left")
+                    return
+                }
+                request.waitJob?.cancel()
+                request.waitJob = null
+                request.waitStartedAt = null
+                if (currentView == null && request.loadJob == null) loadAndShow(request)
             }
         }
     }
 
-    private fun show(draft: BillReviewDraft) {
+    private fun waitForForeground(request: OverlayRequest, reason: String) {
+        val started = request.waitStartedAt ?: uptimeMillis().also {
+            request.waitStartedAt = it
+            record(request, "waiting", reason)
+        }
+        if (uptimeMillis() - started >= FOREGROUND_WAIT_MILLIS) {
+            dismissAll("foreground_timeout")
+            return
+        }
+        if (request.waitJob != null) return
+        request.waitJob = scope.launch {
+            delay(FOREGROUND_RETRY_MILLIS)
+            if (current !== request) return@launch
+            request.waitJob = null
+            reconcile()
+        }
+    }
+
+    private fun loadAndShow(request: OverlayRequest) {
+        request.loadJob = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val draft = request.draft ?: viewModel.load(request.entry)
+                if (current !== request) return@launch
+                if (draft == null) {
+                    removeCurrent("candidate_unavailable")
+                    reconcile()
+                    return@launch
+                }
+                request.draft = draft
+                if (!viewModel.isPending(request.entry.id)) {
+                    if (current !== request) return@launch
+                    removeCurrent("candidate_stale")
+                    reconcile()
+                    return@launch
+                }
+                if (current === request && canAttach(request)) show(request, draft)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (current !== request) return@launch
+                record(request, "failed", "load_failed", failure)
+                removeCurrent("load_failed")
+                reconcile()
+            } finally {
+                request.loadJob = null
+            }
+        }
+        request.loadJob?.start()
+    }
+
+    private fun canAttach(request: OverlayRequest): Boolean {
+        val reason = disabledReason()
+        if (reason != null) {
+            dismissAll(reason)
+            return false
+        }
+        return when (val foreground = readForeground()) {
+            is BillReviewForeground.Unknown -> {
+                waitForForeground(request, foreground.reason)
+                false
+            }
+            is BillReviewForeground.Application -> {
+                if (foreground.packageName == request.entry.source.paymentPackage()) true else {
+                    dismissAll("payment_app_left")
+                    false
+                }
+            }
+        }
+    }
+
+    private fun show(request: OverlayRequest, draft: BillReviewDraft) {
         val panel = BillReviewOverlayPanel.create(service, draft)
         bindActions(draft, panel.controls)
-        attachWindow(panel.root)
+        attachWindow(request, panel.root)
     }
 
     private fun bindActions(draft: BillReviewDraft, controls: OverlayControls) {
@@ -157,8 +262,8 @@ class AndroidBillReviewOverlayHost(
         val error = controls.error
         val later = controls.later
         val confirm = controls.confirm
-        later.setOnClickListener { finishCurrent() }
-        controls.close.setOnClickListener { finishCurrent() }
+        later.setOnClickListener { finishCurrent("user_deferred") }
+        controls.close.setOnClickListener { finishCurrent("user_closed") }
         confirm.setOnClickListener {
             if (submitting || dismissing) return@setOnClickListener
             submitting = true
@@ -173,16 +278,16 @@ class AndroidBillReviewOverlayHost(
                     draft.categories.getOrNull(category.selectedItemPosition - 1)?.id,
                     note.text.toString()
                 )
-                if (current?.id != draft.entry.id || dismissing) return@launch
+                if (current?.entry?.id != draft.entry.id || dismissing) return@launch
                 when (result) {
                     BillReviewSubmitResult.Confirmed -> {
                         Toast.makeText(service, "已确认入账", Toast.LENGTH_SHORT).show()
-                        finishCurrent()
+                        finishCurrent("confirmed")
                         return@launch
                     }
                     BillReviewSubmitResult.Stale -> {
                         Toast.makeText(service, "该账目已被处理", Toast.LENGTH_SHORT).show()
-                        finishCurrent()
+                        finishCurrent("candidate_stale")
                         return@launch
                     }
                     is BillReviewSubmitResult.Invalid -> error.text = result.message
@@ -197,9 +302,9 @@ class AndroidBillReviewOverlayHost(
     }
 
     @Suppress("DEPRECATION")
-    private fun attachWindow(content: View) {
+    private fun attachWindow(request: OverlayRequest, content: View) {
         val context = service
-        val scroll = BillReviewOverlayScrollView(context, ::finishCurrent).apply {
+        val scroll = BillReviewOverlayScrollView(context, { finishCurrent() }).apply {
             addView(content)
             isFocusableInTouchMode = true
             setOnApplyWindowInsetsListener { view, insets ->
@@ -218,38 +323,56 @@ class AndroidBillReviewOverlayHost(
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
             windowAnimations = 0
         }
-        if (runCatching { windows.addView(scroll, params) }.isSuccess) {
+        // Final synchronous check immediately before crossing the WindowManager boundary.
+        if (current !== request || !canAttach(request)) return
+        val attached = runCatching { addWindow(scroll, params) }
+        if (attached.isSuccess) {
             currentView = scroll
+            record(request, "shown")
             scroll.requestFocus()
             motion.enter(scroll)
         } else {
-            finishCurrent()
+            record(request, "failed", "add_view_failed", attached.exceptionOrNull())
+            removeCurrent("add_view_failed")
+            reconcile()
         }
     }
 
-    private fun finishCurrent() {
+    private fun finishCurrent(reason: String = "user_dismissed") {
         if (dismissing) return
         val view = currentView
         if (view == null) {
-            removeCurrent()
-            showNext()
+            removeCurrent(reason)
+            reconcile()
             return
         }
         dismissing = true
         (view as? BillReviewOverlayScrollView)?.interactionBlocked = true
         motion.exit(view) {
             if (currentView !== view) return@exit
-            removeCurrent()
-            showNext()
+            removeCurrent(reason)
+            reconcile()
         }
     }
 
-    private fun keyboardPackage(): String? = Settings.Secure.getString(
-        service.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD
-    )?.substringBefore('/')
+    private fun record(request: OverlayRequest, action: String, reason: String? = null, failure: Throwable? = null) {
+        diagnosticRecorder.recordOverlayEvent(
+            request.entry, request.correlationId, action,
+            uptimeMillis() - request.offeredAt, reason, failure
+        )
+    }
+
+    private class OverlayRequest(val entry: PendingEntry, val offeredAt: Long) {
+        val correlationId = overlayCorrelationId(entry.id)
+        var draft: BillReviewDraft? = null
+        var loadJob: Job? = null
+        var waitJob: Job? = null
+        var waitStartedAt: Long? = null
+    }
 
     private companion object {
-        val PAYMENT_PACKAGES = setOf("com.eg.android.AlipayGphone", "com.tencent.mm")
+        const val FOREGROUND_WAIT_MILLIS = 2_000L
+        const val FOREGROUND_RETRY_MILLIS = 100L
     }
 }
 

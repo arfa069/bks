@@ -7,6 +7,17 @@ import org.junit.Test
 
 class LedgerSyncContractsTest {
     @Test
+    fun snapshotRequestKeepsLegacyShapeAndRoundTripsPinnedCursor() {
+        val legacy = LedgerSyncJsonContracts.encodeSnapshotRequest(LedgerSyncSnapshotRequestContract(1, 50))
+        assertFalse(legacy.contains("snapshotCursor"))
+        assertEquals(LedgerSyncSnapshotRequestContract(1, 50), LedgerSyncJsonContracts.parseSnapshotRequest(legacy))
+        val pinned = LedgerSyncSnapshotRequestContract(1, 50, 42)
+        assertEquals(pinned, LedgerSyncJsonContracts.parseSnapshotRequest(
+            LedgerSyncJsonContracts.encodeSnapshotRequest(pinned)
+        ))
+    }
+
+    @Test
     fun pushRequestRoundTripsAllSupportedPayloads() {
         val payloads = listOf(
             LedgerSyncPayloadContract.Category("category-1", "餐饮", "EXPENSE", 1, false, 1),

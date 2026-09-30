@@ -95,6 +95,7 @@ internal const val BILL_SYNC_SETTING_EVENT = "bill_sync_setting"
 internal const val BILL_SYNC_APP_EVENT = "bill_sync_app"
 internal const val BILL_SYNC_WAVE_EVENT = "bill_sync_wave"
 internal const val BILL_SYNC_RUNTIME_EVENT = "bill_sync_runtime"
+internal const val BILL_REVIEW_OVERLAY_EVENT = "bill_review_overlay"
 
 internal val UNCOALESCED_DIAGNOSTIC_EVENTS = setOf(
     BILL_SYNC_CAPTURE_BATCH_EVENT,
@@ -103,7 +104,8 @@ internal val UNCOALESCED_DIAGNOSTIC_EVENTS = setOf(
     BILL_SYNC_SETTING_EVENT,
     BILL_SYNC_APP_EVENT,
     BILL_SYNC_WAVE_EVENT,
-    BILL_SYNC_RUNTIME_EVENT
+    BILL_SYNC_RUNTIME_EVENT,
+    BILL_REVIEW_OVERLAY_EVENT
 )
 
 const val DIAGNOSTICS_EXPORT_EXTENSION = "log"

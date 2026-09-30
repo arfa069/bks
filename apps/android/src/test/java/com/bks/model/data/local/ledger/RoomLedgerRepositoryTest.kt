@@ -3,6 +3,7 @@ package com.bks.model.data.local.ledger
 import com.bks.model.data.local.database.BksDatabase
 import com.bks.model.data.local.database.IgnoredEntryEntity
 import com.bks.model.data.local.database.PendingEntryEntity
+import com.bks.model.data.local.settings.RoomPreferencesRepository
 import com.bks.model.domain.ledger.LedgerEntryCommand
 import com.bks.model.data.local.ledger.TestLedgerRepository
 import com.bks.model.domain.ledger.CaptureReason
@@ -220,6 +221,43 @@ class RoomLedgerRepositoryTest {
         assertEquals(created.entryOrigin, updated.entryOrigin)
         assertEquals(created.confirmedAtEpochMillis, updated.confirmedAtEpochMillis)
         assertEquals(updated, repository.getLedgerEntry(created.id))
+    }
+
+    @Test
+    fun editingExistingEntryKeepsChosenFundingAccountDespiteNewDefault() = runBlocking {
+        repository.seedSystemCategories()
+        val accountA = repository.createFundingAccount("账户A", null)
+        val accountB = repository.createFundingAccount("账户B", null)
+        val accountC = repository.createFundingAccount("账户C", null)
+        val entry = repository.createManualEntry(sampleLedgerInput().copy(fundingAccountId = accountB.id))
+        repository.setDefaultFundingAccount(accountA.id)
+
+        val noteEdit = repository.updateLedgerEntry(
+            entry.id, sampleLedgerInput().copy(fundingAccountId = accountB.id, note = "仅改备注")
+        )
+        val explicitChange = repository.updateLedgerEntry(
+            entry.id, sampleLedgerInput().copy(fundingAccountId = accountC.id, note = "换账户")
+        )
+
+        assertEquals(accountB.id, noteEdit.fundingAccountId)
+        assertEquals(accountC.id, explicitChange.fundingAccountId)
+        assertEquals(accountC.id, repository.getLedgerEntry(entry.id)?.fundingAccountId)
+    }
+
+    @Test
+    fun legacyFundingAccountWithoutSyncIdCanBeRenamedAndSelectedAsDefault() = runBlocking {
+        repository.seedSystemCategories()
+        RoomPreferencesRepository(database).setDefaultFundingAccountSyncId(null)
+        val legacy = repository.createFundingAccount("旧账户", null)
+        database.fundingAccountDao().upsertAll(
+            listOf(database.fundingAccountDao().getById(legacy.id)!!.copy(syncId = null))
+        )
+
+        val renamed = repository.updateFundingAccount(legacy.id, "新账户", null)
+        repository.setDefaultFundingAccount(legacy.id)
+
+        assertTrue(renamed.syncId != null)
+        assertEquals(renamed.syncId, repository.getDefaultFundingAccountSyncId())
     }
 
     @Test

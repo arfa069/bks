@@ -320,6 +320,48 @@ class LedgerSyncRemoteMergeTest {
     }
 
     @Test
+    fun initialMergeConflictsKeepOriginalCandidatesForEitherResolutionChoice() = runBlocking {
+        val localA = LedgerBookEntity("book-a", "本机A", NOW)
+        val localB = LedgerBookEntity("book-b", "本机B", NOW)
+        database.ledgerBookDao().insertAll(listOf(localA, localB))
+        store.enable("profile-a")
+        val remoteA = LedgerSyncRecord(
+            LedgerSyncEntityType.LEDGER_BOOK, "book-a", 2, 2, false,
+            LedgerSyncPayload.LedgerBook("book-a", "云端A", NOW)
+        )
+        val remoteB = LedgerSyncRecord(
+            LedgerSyncEntityType.LEDGER_BOOK, "book-b", 2, 3, false,
+            LedgerSyncPayload.LedgerBook("book-b", "云端B", NOW)
+        )
+        store.mergeSnapshot(listOf(remoteA, remoteB))
+        val candidates = store.listMutations(10).associateBy { it.entityId }
+        assertEquals("云端A", database.ledgerBookDao().getById("book-a")?.name)
+        store.applyPushResults(candidates.values.map { mutation ->
+            LedgerSyncMutationResult(mutation.mutationId, false, null, null, "conflict-${mutation.entityId}")
+        })
+        store.applyRemote(listOf(remoteA, remoteB), listOf(
+            LedgerSyncConflict("conflict-book-a", LedgerSyncEntityType.LEDGER_BOOK, "book-a", 2, false,
+                remoteA.payload, false, candidates.getValue("book-a").payload, NOW),
+            LedgerSyncConflict("conflict-book-b", LedgerSyncEntityType.LEDGER_BOOK, "book-b", 2, false,
+                remoteB.payload, false, candidates.getValue("book-b").payload, NOW)
+        ))
+
+        assertEquals("云端A", database.ledgerBookDao().getById("book-a")?.name)
+        assertEquals("本机A", (store.conflicts.first().first { it.entityId == "book-a" }.candidatePayload
+            as LedgerSyncPayload.LedgerBook).name)
+        store.resolved(
+            remoteA.copy(version = 3, revision = 4, payload = candidates.getValue("book-a").payload),
+            "conflict-book-a", com.bks.model.domain.sync.LedgerSyncConflictChoice.CANDIDATE
+        )
+        store.resolved(
+            remoteB.copy(version = 3, revision = 5),
+            "conflict-book-b", com.bks.model.domain.sync.LedgerSyncConflictChoice.CANONICAL
+        )
+        assertEquals("本机A", database.ledgerBookDao().getById("book-a")?.name)
+        assertEquals("云端B", database.ledgerBookDao().getById("book-b")?.name)
+    }
+
+    @Test
     fun remoteGeneratedDefaultConflictsUseCanonicalWithoutPromptingForPristineCandidates() = runBlocking {
         val localCreatedAt = NOW + 1_000
         val localCategory = DefaultCategories.systemDefaults(localCreatedAt).first { it.id == "food" }

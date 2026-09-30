@@ -15,23 +15,17 @@ class BillSyncAccessibilityService : AssistsService() {
     private var reviewOverlayHost: BillReviewOverlayHost? = null
     private val backfillScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val backfillOcr by lazy { BillBackfillOcr(this) }
+    private val wechatBackfillWindowGate = WechatBackfillWindowGate()
     private val backfillRuntime by lazy {
         BillBackfillCaptureRuntime(
             coordinator = bksAppContainer.billBackfillCoordinator,
             scope = backfillScope,
             readPage = {
                 val session = bksAppContainer.billBackfillCoordinator.state.value
-                rootInActiveWindow?.takeIf {
-                    session.isRunning && backfillOcr.screenReady() &&
-                        it.packageName?.toString() == session.source.backfillPackageName()
-                }?.let { root ->
-                    BackfillPageSnapshot(
-                        packageName = root.packageName?.toString().orEmpty(),
-                        windowId = root.windowId,
-                        text = root.collectReadableText(),
-                        safeForOcr = !root.hasSensitiveBackfillInput()
-                    )
-                }
+                if (session.isRunning) readBackfillPage(
+                    rootInActiveWindow, session.source, backfillOcr.screenReady(),
+                    wechatBackfillWindowGate
+                ) else null
             },
             recognizeScreenshot = backfillOcr::recognize
         )
@@ -39,6 +33,7 @@ class BillSyncAccessibilityService : AssistsService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        wechatBackfillWindowGate.reset()
         reviewOverlayHost = (application as com.bks.model.platform.app.BksApplication)
             .createReviewOverlayHost(this)
         captureCoordinator.setInsertedListener { entries -> reviewOverlayHost?.offer(entries) }
@@ -50,6 +45,7 @@ class BillSyncAccessibilityService : AssistsService() {
         val callbackEnterAtEpochMillis = System.currentTimeMillis()
         val callbackEnterUptimeMillis = SystemClock.uptimeMillis()
         super.onAccessibilityEvent(event)
+        wechatBackfillWindowGate.observe(event)
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             reviewOverlayHost?.onWindowChanged(
@@ -74,6 +70,7 @@ class BillSyncAccessibilityService : AssistsService() {
         reviewOverlayHost?.close()
         reviewOverlayHost = null
         backfillRuntime.stop()
+        wechatBackfillWindowGate.reset()
         captureCoordinator.onUnbind()
         return super.onUnbind(intent)
     }
@@ -83,6 +80,7 @@ class BillSyncAccessibilityService : AssistsService() {
         reviewOverlayHost?.close()
         reviewOverlayHost = null
         backfillRuntime.stop()
+        wechatBackfillWindowGate.reset()
         backfillScope.cancel()
         captureCoordinator.onServiceDestroyed()
         super.onDestroy()

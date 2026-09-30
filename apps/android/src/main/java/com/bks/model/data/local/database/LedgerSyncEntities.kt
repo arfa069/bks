@@ -41,6 +41,7 @@ data class AccountSyncOutboxEntity(
     @ColumnInfo(name = "base_version") val baseVersion: Long,
     val deleted: Boolean,
     val payload: String?,
+    @ColumnInfo(name = "has_newer_local_change") val hasNewerLocalChange: Boolean = false,
     @ColumnInfo(name = "created_at_millis") val createdAtMillis: Long
 )
 
@@ -54,6 +55,7 @@ data class AccountSyncConflictEntity(
     @ColumnInfo(name = "canonical_payload") val canonicalPayload: String?,
     @ColumnInfo(name = "candidate_deleted") val candidateDeleted: Boolean,
     @ColumnInfo(name = "candidate_payload") val candidatePayload: String?,
+    @ColumnInfo(name = "has_newer_local_change") val hasNewerLocalChange: Boolean = false,
     @ColumnInfo(name = "created_at_millis") val createdAtMillis: Long
 )
 

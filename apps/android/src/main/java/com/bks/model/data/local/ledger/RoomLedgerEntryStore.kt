@@ -78,7 +78,7 @@ internal class RoomLedgerEntryStore(
             merchantTitle = validated.merchantTitle.trim(),
             transactionTimeEpochMillis = validated.transactionTimeEpochMillis,
             categoryId = validated.categoryId ?: DEFAULT_CATEGORY_ID,
-            fundingAccountId = fundingAccountStore.resolve(validated),
+            fundingAccountId = fundingAccountStore.resolve(validated, useDefault = false),
             note = validated.note?.trim()?.ifBlank { null },
             updatedAtEpochMillis = clock()
         )

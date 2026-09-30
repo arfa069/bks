@@ -40,7 +40,7 @@ abstract class BksDatabase : RoomDatabase() {
     abstract fun defaultFundingAccountCacheDao(): DefaultFundingAccountCacheDao
 
     companion object {
-        const val SCHEMA_VERSION = 13
+        const val SCHEMA_VERSION = 14
 
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -422,6 +422,19 @@ abstract class BksDatabase : RoomDatabase() {
         val MIGRATION_12_13: Migration = object : Migration(12, 13) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 DefaultCategorizationRules.insertNewMerchantRules(db)
+            }
+        }
+
+        val MIGRATION_13_14: Migration = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE account_sync_outbox ADD COLUMN " +
+                        "has_newer_local_change INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE account_sync_conflicts ADD COLUMN " +
+                        "has_newer_local_change INTEGER NOT NULL DEFAULT 0"
+                )
             }
         }
     }

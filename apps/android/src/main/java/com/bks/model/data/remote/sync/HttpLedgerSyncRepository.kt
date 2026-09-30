@@ -62,11 +62,17 @@ class HttpLedgerSyncRepository(
     override suspend fun snapshot(
         token: String,
         offset: Int
+    ): LedgerSyncRemoteResult<LedgerSyncSnapshotPage> = snapshot(token, offset, null)
+
+    override suspend fun snapshot(
+        token: String,
+        offset: Int,
+        snapshotCursor: Long?
     ): LedgerSyncRemoteResult<LedgerSyncSnapshotPage> = post(
         "/account/ledger-sync/snapshot",
         token,
         LedgerSyncJsonContracts.encodeSnapshotRequest(
-            LedgerSyncSnapshotRequestContract(offset, LEDGER_SYNC_MAX_BATCH_SIZE)
+            LedgerSyncSnapshotRequestContract(offset, LEDGER_SYNC_MAX_BATCH_SIZE, snapshotCursor)
         ),
         { LedgerSyncJsonContracts.parseSnapshotResponse(it).toDomain() }
     )

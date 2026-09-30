@@ -7,6 +7,10 @@ import com.bks.model.domain.ledger.PendingEntry
 import com.bks.model.domain.ledger.TransactionKind
 import com.bks.model.domain.ledger.categorizationLabel
 import java.text.SimpleDateFormat
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 import java.util.Date
 import java.util.Locale
 
@@ -40,18 +44,23 @@ class BillSyncPipeline(
             )
         }
 
+        val timedEntries = parseResult.entries.map { it to parseTransactionTime(it.transactionTimeText) }
+        if (timedEntries.any { it.second == null }) {
+            return BillSyncResult(false, emptyList(), BillSyncFailureReason.TransactionTimeInvalid)
+        }
         return BillSyncResult(
             recognized = true,
             merchantMissing = parseResult.entries.any { it.merchantTitleFromFallback },
-            createdEntries = parseResult.entries.map {
-                it.toPendingEntry(capturedAtEpochMillis, paymentSource)
+            createdEntries = timedEntries.map { (entry, time) ->
+                entry.toPendingEntry(capturedAtEpochMillis, paymentSource, requireNotNull(time))
             }
         )
     }
 
     private fun ParsedBillEntry.toPendingEntry(
         capturedAtEpochMillis: Long,
-        paymentSource: PaymentSource
+        paymentSource: PaymentSource,
+        transactionTimeEpochMillis: Long
     ): PendingEntry =
         PendingEntry(
             id = stableId(capturedAtEpochMillis),
@@ -62,7 +71,7 @@ class BillSyncPipeline(
             amountMinor = amountMinor,
             currency = "CNY",
             merchantTitle = merchantTitle,
-            transactionTimeEpochMillis = parseTransactionTime(transactionTimeText) ?: capturedAtEpochMillis,
+            transactionTimeEpochMillis = transactionTimeEpochMillis,
             capturedAtEpochMillis = capturedAtEpochMillis,
             suggestedCategoryId = null,
             fundingAccountId = null,
@@ -92,7 +101,11 @@ private fun String.toTransactionKind(): TransactionKind = when (trim()) {
 }
 
 private fun parseTransactionTime(value: String): Long? = runCatching {
-    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).parse(value)?.time
+    val normalized = value.replace('年', '-').replace('月', '-').replace("日", "")
+        .replace('/', '-').replace('.', '-').replace(Regex("\\s+"), " ").trim()
+    val pattern = if (normalized.count { it == ':' } == 2) "uuuu-M-d H:mm:ss" else "uuuu-M-d H:mm"
+    LocalDateTime.parse(normalized, DateTimeFormatter.ofPattern(pattern).withResolverStyle(ResolverStyle.STRICT))
+        .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
 }.getOrNull()
 
 private fun formatCaptureTime(epochMillis: Long): String =

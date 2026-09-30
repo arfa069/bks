@@ -43,7 +43,12 @@ interface LedgerSyncDao {
     @Query("SELECT * FROM account_sync_outbox WHERE entity_type = :entityType AND entity_id = :entityId LIMIT 1")
     suspend fun findOutbox(entityType: String, entityId: String): AccountSyncOutboxEntity?
 
-    @Query("SELECT * FROM account_sync_outbox ORDER BY created_at_millis, mutation_id LIMIT :limit")
+    @Query("""
+        SELECT o.* FROM account_sync_outbox o
+        LEFT JOIN account_sync_metadata m ON m.entity_type = o.entity_type AND m.entity_id = o.entity_id
+        WHERE COALESCE(m.blocked_by_conflict, 0) = 0
+        ORDER BY o.created_at_millis, o.mutation_id LIMIT :limit
+    """)
     suspend fun listOutbox(limit: Int): List<AccountSyncOutboxEntity>
 
     @Query("SELECT * FROM account_sync_outbox WHERE mutation_id = :mutationId")
@@ -72,6 +77,9 @@ interface LedgerSyncDao {
 
     @Query("SELECT * FROM account_sync_conflicts WHERE conflict_id = :conflictId")
     suspend fun getConflict(conflictId: String): AccountSyncConflictEntity?
+
+    @Query("SELECT * FROM account_sync_conflicts WHERE entity_type = :entityType AND entity_id = :entityId LIMIT 1")
+    suspend fun getConflictForEntity(entityType: String, entityId: String): AccountSyncConflictEntity?
 
     @Query("DELETE FROM account_sync_conflicts WHERE conflict_id = :conflictId")
     suspend fun deleteConflict(conflictId: String): Int

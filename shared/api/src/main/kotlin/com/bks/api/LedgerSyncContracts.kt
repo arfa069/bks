@@ -100,7 +100,8 @@ data class LedgerSyncInitializeResponseContract(
 
 data class LedgerSyncSnapshotRequestContract(
     val offset: Int = 0,
-    val limit: Int = LEDGER_SYNC_MAX_BATCH_SIZE
+    val limit: Int = LEDGER_SYNC_MAX_BATCH_SIZE,
+    val snapshotCursor: Long? = null
 )
 
 data class LedgerSyncRecordContract(
@@ -209,10 +210,13 @@ object LedgerSyncJsonContracts {
         buildJsonObject {
             put("offset", value.offset)
             put("limit", value.limit)
+            value.snapshotCursor?.let { put("snapshotCursor", it) }
         }.toString()
 
     fun parseSnapshotRequest(body: String): LedgerSyncSnapshotRequestContract = root(body).let {
-        LedgerSyncSnapshotRequestContract(it.requiredInt("offset"), it.requiredInt("limit"))
+        LedgerSyncSnapshotRequestContract(
+            it.requiredInt("offset"), it.requiredInt("limit"), it.optionalLong("snapshotCursor")
+        )
     }
 
     fun encodeSnapshotResponse(value: LedgerSyncSnapshotResponseContract): String =

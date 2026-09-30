@@ -137,6 +137,11 @@ interface LedgerSyncRepository {
     val insecureHttpTestMode: Boolean
     suspend fun initialize(token: String, deviceId: String): LedgerSyncRemoteResult<LedgerSyncInitializeResult>
     suspend fun snapshot(token: String, offset: Int): LedgerSyncRemoteResult<LedgerSyncSnapshotPage>
+    suspend fun snapshot(
+        token: String,
+        offset: Int,
+        snapshotCursor: Long?
+    ): LedgerSyncRemoteResult<LedgerSyncSnapshotPage> = snapshot(token, offset)
     suspend fun push(
         token: String,
         deviceId: String,
@@ -179,7 +184,7 @@ interface LedgerSyncMutationStore {
     suspend fun listMutations(limit: Int): List<LedgerSyncMutation>
     suspend fun applyPushResults(results: List<LedgerSyncMutationResult>)
     suspend fun applyRemote(records: List<LedgerSyncRecord>, conflicts: List<LedgerSyncConflict>)
-    suspend fun resolved(record: LedgerSyncRecord, conflictId: String)
+    suspend fun resolved(record: LedgerSyncRecord, conflictId: String, choice: LedgerSyncConflictChoice)
 }
 
 interface LedgerSyncSnapshotStore {

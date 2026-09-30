@@ -45,6 +45,9 @@ internal class BillReviewOverlayViewModel(
 ) : ViewModel() {
     private val submitMutex = Mutex()
 
+    suspend fun isPending(stableId: String): Boolean =
+        reviewQueue.loadSnapshot().pendingEntries.any { it.id == stableId }
+
     suspend fun load(entry: PendingEntry): BillReviewDraft? {
         if (reviewQueue.loadSnapshot().pendingEntries.none { it.id == entry.id }) return null
         val ledgerState = ledger.snapshot.first()

@@ -36,7 +36,7 @@ import org.robolectric.annotation.Config
 class BksDatabaseMigrationTest {
     @Test
     fun schemaVersionIsCurrent() {
-        assertEquals(13, BksDatabase.SCHEMA_VERSION)
+        assertEquals(14, BksDatabase.SCHEMA_VERSION)
     }
 
     @Test
@@ -84,12 +84,14 @@ class BksDatabaseMigrationTest {
                 """.trimIndent()
             )
             versionEleven.execSQL("DROP TABLE local_settings_v12")
+            restoreVersionThirteenSyncTables(versionEleven)
             versionEleven.execSQL("PRAGMA user_version = 11")
         }
 
         val migrated = Room.databaseBuilder(context, BksDatabase::class.java, databaseName)
             .addMigrations(BksDatabase.MIGRATION_11_12)
             .addMigrations(BksDatabase.MIGRATION_12_13)
+            .addMigrations(BksDatabase.MIGRATION_13_14)
             .allowMainThreadQueries()
             .build()
         val settings = runBlocking { migrated.localSettingsDao().getById() }
@@ -142,6 +144,7 @@ class BksDatabaseMigrationTest {
             .addMigrations(BksDatabase.MIGRATION_10_11)
             .addMigrations(BksDatabase.MIGRATION_11_12)
             .addMigrations(BksDatabase.MIGRATION_12_13)
+            .addMigrations(BksDatabase.MIGRATION_13_14)
             .allowMainThreadQueries()
             .build()
 
@@ -338,6 +341,7 @@ class BksDatabaseMigrationTest {
             .addMigrations(BksDatabase.MIGRATION_10_11)
             .addMigrations(BksDatabase.MIGRATION_11_12)
             .addMigrations(BksDatabase.MIGRATION_12_13)
+            .addMigrations(BksDatabase.MIGRATION_13_14)
             .allowMainThreadQueries()
             .build()
 
@@ -477,6 +481,7 @@ class BksDatabaseMigrationTest {
             .addMigrations(BksDatabase.MIGRATION_10_11)
             .addMigrations(BksDatabase.MIGRATION_11_12)
             .addMigrations(BksDatabase.MIGRATION_12_13)
+            .addMigrations(BksDatabase.MIGRATION_13_14)
             .allowMainThreadQueries()
             .build()
 

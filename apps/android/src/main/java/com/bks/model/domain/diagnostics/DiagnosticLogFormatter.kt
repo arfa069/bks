@@ -72,15 +72,25 @@ private fun formatNodeCount(metadata: DiagnosticEventMetadata): String = when {
     else -> metadata.nodeCount.toString()
 }
 
-private fun formatDiagnosticResult(metadata: DiagnosticEventMetadata): String = when (metadata.outcome) {
-    "inserted" -> "成功:inserted=${metadata.insertedCount ?: 0}"
-    "not_inserted" -> "未新增:${escapeDiagnosticLogValue(metadata.reason ?: "duplicate_not_inserted")}"
-    "failed" -> "失败:${escapeDiagnosticLogValue(metadata.reason ?: "unknown")}"
-    else -> when {
-        metadata.reason != null -> "失败:${escapeDiagnosticLogValue(metadata.reason)}"
-        metadata.outcome != null -> escapeDiagnosticLogValue(metadata.outcome)
-        else -> "-"
+private fun formatDiagnosticResult(metadata: DiagnosticEventMetadata): String {
+    if (metadata.event == BILL_REVIEW_OVERLAY_EVENT && metadata.outcome != "failed") {
+        return formatOverlayResult(metadata)
     }
+    return when (metadata.outcome) {
+        "inserted" -> "成功:inserted=${metadata.insertedCount ?: 0}"
+        "not_inserted" -> "未新增:${escapeDiagnosticLogValue(metadata.reason ?: "duplicate_not_inserted")}"
+        "failed" -> "失败:${escapeDiagnosticLogValue(metadata.reason ?: "unknown")}"
+        else -> when {
+            metadata.reason != null -> "失败:${escapeDiagnosticLogValue(metadata.reason)}"
+            metadata.outcome != null -> escapeDiagnosticLogValue(metadata.outcome)
+            else -> "-"
+        }
+    }
+}
+
+private fun formatOverlayResult(metadata: DiagnosticEventMetadata): String {
+    val outcome = escapeDiagnosticLogValue(metadata.outcome ?: "-")
+    return metadata.reason?.let { "$outcome:${escapeDiagnosticLogValue(it)}" } ?: outcome
 }
 
 private fun escapeDiagnosticLogValue(value: String): String = value

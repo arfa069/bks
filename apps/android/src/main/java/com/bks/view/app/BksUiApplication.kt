@@ -12,6 +12,7 @@ class BksUiApplication : BksApplication() {
             reviewQueueRepository = appContainer.reviewQueuePersistence,
             ledgerRepository = appContainer.ledgerRepository,
             enabled = appContainer.preferencesRepository.userPreferences,
-            overlayEnabled = appContainer.confirmationOverlayPreferences.enabled
+            overlayEnabled = appContainer.confirmationOverlayPreferences.enabled,
+            diagnosticRecorder = appContainer.diagnosticLogs
         )
 }

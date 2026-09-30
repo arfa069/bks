@@ -127,6 +127,29 @@ class JdbcLedgerSyncStoreTest {
         assertTrue(store.snapshot(accountId, 0, 10).single().deleted)
     }
 
+    @Test
+    fun pinnedJdbcSnapshotKeepsHistoricalPagesWhenEarlierEntityChangesAndNewEntityAppears() {
+        val databaseUrl = h2DatabaseUrl()
+        val accountId = createAccount(JdbcAccountStore(databaseUrl), "13800138000")
+        val store = JdbcLedgerSyncStore(databaseUrl)
+        store.getOrCreateProfile(accountId, 100)
+        store.push(accountId, "device", listOf(bookMutation("a-1", "book-a", "旧名称")), 200)
+        store.push(accountId, "device", listOf(bookMutation("b-1", "book-b", "账本B")), 300)
+        val first = store.snapshotAt(accountId, 0, 1, null)
+
+        store.push(accountId, "device", listOf(
+            bookMutation("a-2", "book-a", "新名称").copy(baseVersion = 1)
+        ), 400)
+        store.push(accountId, "device", listOf(bookMutation("zero-1", "book-0", "插入前序")), 500)
+        val second = store.snapshotAt(accountId, 1, 1, first.cursor)
+
+        assertEquals(2L, first.cursor)
+        assertEquals(first.cursor, second.cursor)
+        assertEquals(listOf("book-a", "book-b"), (first.records + second.records).map { it.entityId })
+        assertEquals("旧名称", (first.records.single().payload as LedgerSyncPayloadContract.LedgerBook).name)
+        assertEquals(listOf("book-a", "book-0"), store.pull(accountId, first.cursor, 10).records.map { it.entityId })
+    }
+
     private fun createAccount(store: JdbcAccountStore, phone: String): Long = requireNotNull(
         store.createAccountWithIdentifier(
             primaryIdentifierType = "PHONE",

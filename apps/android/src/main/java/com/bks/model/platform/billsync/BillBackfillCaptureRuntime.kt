@@ -18,7 +18,8 @@ internal data class BackfillPageSnapshot(
     val packageName: String,
     val windowId: Int,
     val text: String,
-    val safeForOcr: Boolean
+    val safeForOcr: Boolean,
+    val pageEligible: Boolean = true
 )
 
 /** All reads belong to a live, explicit session. No screenshot is taken by the automatic path. */
@@ -70,7 +71,9 @@ internal class BillBackfillCaptureRuntime(
     private suspend fun capturePage(id: Long) {
         val source = coordinator.state.value.source
         if (!coordinator.accepts(id, source)) return
-        val page = readPage()?.takeIf { it.packageName == source.backfillPackageName() } ?: return
+        val page = readPage()?.takeIf {
+            it.pageEligible && it.packageName == source.backfillPackageName()
+        } ?: return
         val entry = parser.parse(page.text, source, clock())
         if (entry != null) {
             coordinator.submit(id, entry, usedOcr = false)
@@ -101,7 +104,8 @@ internal class BillBackfillCaptureRuntime(
 
     private fun isCurrentPage(id: Long, source: PaymentSource, page: BackfillPageSnapshot, expectedRevision: Long): Boolean =
         coordinator.accepts(id, source) && expectedRevision == revision && readPage()?.let {
-            it.safeForOcr && it.windowId == page.windowId && it.packageName == page.packageName && it.text == page.text
+            it.pageEligible && it.safeForOcr && it.windowId == page.windowId &&
+                it.packageName == page.packageName && it.text == page.text
         } == true
 }
 

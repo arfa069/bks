@@ -20,6 +20,11 @@ data class LedgerSyncPullPage(
     val hasMore: Boolean
 )
 
+data class StoredLedgerSyncSnapshotPage(
+    val records: List<LedgerSyncRecordContract>,
+    val cursor: Long
+)
+
 sealed interface LedgerSyncResolutionResult {
     data class Resolved(val record: LedgerSyncRecordContract) : LedgerSyncResolutionResult
     data object Missing : LedgerSyncResolutionResult
@@ -31,6 +36,7 @@ interface LedgerSyncStore {
     fun recordCount(accountId: Long): Int
     fun currentCursor(accountId: Long): Long
     fun snapshot(accountId: Long, offset: Int, limit: Int): List<LedgerSyncRecordContract>
+    fun snapshotAt(accountId: Long, offset: Int, limit: Int, cursor: Long?): StoredLedgerSyncSnapshotPage
     fun push(
         accountId: Long,
         deviceId: String,
@@ -82,13 +88,28 @@ class InMemoryLedgerSyncStore : LedgerSyncStore {
 
     @Synchronized
     override fun snapshot(accountId: Long, offset: Int, limit: Int): List<LedgerSyncRecordContract> =
-        records.entries.asSequence()
-            .filter { it.key.accountId == accountId }
-            .sortedWith(compareBy({ it.key.entityType.name }, { it.key.entityId }))
+        snapshotAt(accountId, offset, limit, null).records
+
+    @Synchronized
+    override fun snapshotAt(
+        accountId: Long,
+        offset: Int,
+        limit: Int,
+        cursor: Long?
+    ): StoredLedgerSyncSnapshotPage {
+        val boundary = cursor ?: currentCursor(accountId)
+        val visible = changes.asSequence()
+            .filter { it.first == accountId && it.second.revision <= boundary }
+            .map { it.second }
+            .groupBy { it.entityType to it.entityId }
+            .values.map { versions -> versions.maxBy { it.revision } }
+            .asSequence()
+            .sortedWith(compareBy({ it.entityType.name }, { it.entityId }))
             .drop(offset)
             .take(limit)
-            .map { it.value }
             .toList()
+        return StoredLedgerSyncSnapshotPage(visible, boundary)
+    }
 
     @Synchronized
     override fun push(
@@ -98,14 +119,16 @@ class InMemoryLedgerSyncStore : LedgerSyncStore {
         now: Long
     ): List<LedgerSyncMutationResultContract> {
         val normalized = normalizeBusinessMutations(mutations) { type, payload ->
-            records.entries.asSequence()
-                .filter { it.key.accountId == accountId && it.key.entityType == type }
-                .map { it.value }
-                .firstOrNull { record ->
-                    businessKeys[
-                        InMemoryLedgerSyncRecordKey(accountId, record.entityType, record.entityId)
-                    ] == payload.businessKey()
-                }
+            payload.businessKey()?.let { businessKey ->
+                records.entries.asSequence()
+                    .filter { it.key.accountId == accountId && it.key.entityType == type }
+                    .map { it.value }
+                    .firstOrNull { record ->
+                        businessKeys[
+                            InMemoryLedgerSyncRecordKey(accountId, record.entityType, record.entityId)
+                        ] == businessKey
+                    }
+            }
         }
         return normalized.map { item ->
             mutationOperations.apply(accountId, item, now)

@@ -34,21 +34,15 @@ internal class LocalSyncMutationRecorder(
 ) {
     suspend fun reconcileAll() {
         if (database.ledgerSyncDao().getState()?.enabled != true) return
+        ensureFundingSyncIds()
         val fundingAccounts = database.fundingAccountDao().getAllFundingAccounts()
-        fundingAccounts.filter { it.syncId == null }
-            .forEach { account -> check(database.fundingAccountDao().setSyncId(account.id, idGenerator()) == 1) }
-        val currentFundingAccounts = if (fundingAccounts.any { it.syncId == null }) {
-            database.fundingAccountDao().getAllFundingAccounts()
-        } else {
-            fundingAccounts
-        }
-        val fundingSyncIdsById = currentFundingAccounts.associate { it.id to requireNotNull(it.syncId) }
+        val fundingSyncIdsById = fundingAccounts.associate { it.id to requireNotNull(it.syncId) }
         val currentKeys = mutableSetOf<Pair<String, String>>()
         database.categoryDao().getAllCategories().forEach {
             record(it)
             currentKeys += LedgerSyncEntityTypeContract.CATEGORY.name to it.id
         }
-        currentFundingAccounts.forEach {
+        fundingAccounts.forEach {
             record(it)
             currentKeys += LedgerSyncEntityTypeContract.FUNDING_ACCOUNT.name to requireNotNull(it.syncId)
         }
@@ -68,6 +62,12 @@ internal class LocalSyncMutationRecorder(
             .filter { !it.deleted && !it.blockedByConflict && (it.entityType to it.entityId) !in currentKeys }
             .groupBy { LedgerSyncEntityTypeContract.valueOf(it.entityType) }
             .forEach { (type, metadata) -> recordDeletes(type, metadata.map(AccountSyncMetadataEntity::entityId)) }
+    }
+
+    suspend fun ensureFundingSyncIds() {
+        val fundingAccounts = database.fundingAccountDao().getAllFundingAccounts()
+        fundingAccounts.filter { it.syncId == null }
+            .forEach { account -> check(database.fundingAccountDao().setSyncId(account.id, idGenerator()) == 1) }
     }
 
     suspend fun record(category: CategoryEntity) = recordPayload(
@@ -164,11 +164,26 @@ internal class LocalSyncMutationRecorder(
         if (!skipEnabledCheck && database.ledgerSyncDao().getState()?.enabled != true) return
         val existing = database.ledgerSyncDao().findOutbox(type.name, entityId)
         if (existing != null) {
-            database.ledgerSyncDao().upsertOutbox(existing.copy(deleted = deleted, payload = payload))
+            // A request may already be on the wire, or its response may have been lost.
+            // Keep the original mutation ID and payload durable for idempotent retry.
+            database.ledgerSyncDao().upsertOutbox(
+                existing.copy(hasNewerLocalChange = existing.deleted != deleted || existing.payload != payload)
+            )
             return
         }
         val metadata = database.ledgerSyncDao().getMetadata(type.name, entityId)
-        if (metadata?.blockedByConflict == true) return
+        if (metadata?.blockedByConflict == true) {
+            database.ledgerSyncDao().getConflictForEntity(type.name, entityId)?.let { conflict ->
+                database.ledgerSyncDao().upsertConflict(
+                    conflict.copy(
+                        candidateDeleted = deleted,
+                        candidatePayload = payload,
+                        hasNewerLocalChange = true
+                    )
+                )
+            }
+            return
+        }
         if (
             metadata != null &&
             metadata.deleted == deleted &&

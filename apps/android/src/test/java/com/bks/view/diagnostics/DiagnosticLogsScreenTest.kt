@@ -22,6 +22,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
@@ -186,6 +187,9 @@ class DiagnosticLogsScreenTest {
         composeRule.onNodeWithText("导出已取消").assertDoesNotExist()
         repository.blockExport = false
         startExport(repository, expectedExportCalls = 2)
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("导出完成").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText("导出完成").assertIsDisplayed()
     }
 
@@ -250,6 +254,10 @@ class DiagnosticLogsScreenTest {
         }
 
         startExport(repository)
+
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("导出完成").fetchSemanticsNodes().isNotEmpty()
+        }
 
         composeRule.onNodeWithText("导出完成").assertIsDisplayed()
         composeRule.onNodeWithTag("diagnostic-export-result-message")

@@ -40,9 +40,10 @@ class JdbcLedgerSyncStore(
 
     override fun getOrCreateProfile(accountId: Long, now: Long): StoredLedgerSyncProfile =
         connection().use { connection ->
-            findProfile(connection, accountId) ?: run {
-                val profile = StoredLedgerSyncProfile(accountId, UUID.randomUUID().toString(), now)
-                runCatching {
+            connection.inTransaction {
+                lockAccountForWrite(connection, accountId)
+                findProfile(connection, accountId) ?: run {
+                    val profile = StoredLedgerSyncProfile(accountId, UUID.randomUUID().toString(), now)
                     connection.prepareStatement(
                         "INSERT INTO ledger_sync_profiles(account_id, profile_key, created_at_millis) VALUES (?, ?, ?)"
                     ).use { statement ->
@@ -51,10 +52,8 @@ class JdbcLedgerSyncStore(
                         statement.setLong(3, now)
                         statement.executeUpdate()
                     }
-                }.fold(
-                    onSuccess = { profile },
-                    onFailure = { findProfile(connection, accountId) ?: throw it }
-                )
+                    profile
+                }
             }
         }
 
@@ -68,21 +67,40 @@ class JdbcLedgerSyncStore(
     override fun currentCursor(accountId: Long): Long = connection().use { currentCursor(it, accountId) }
 
     override fun snapshot(accountId: Long, offset: Int, limit: Int): List<LedgerSyncRecordContract> =
+        snapshotAt(accountId, offset, limit, null).records
+
+    override fun snapshotAt(
+        accountId: Long,
+        offset: Int,
+        limit: Int,
+        cursor: Long?
+    ): StoredLedgerSyncSnapshotPage =
         connection().use { connection ->
-            connection.prepareStatement(
+            val boundary = cursor ?: currentCursor(connection, accountId)
+            val records = connection.prepareStatement(
                 """
-                SELECT entity_type, entity_id, version, revision, deleted, payload
-                FROM ledger_sync_records
-                WHERE account_id = ?
-                ORDER BY entity_type, entity_id
+                SELECT c.entity_type, c.entity_id, c.version, c.revision, c.deleted, c.payload
+                FROM ledger_sync_changes c
+                JOIN (
+                    SELECT entity_type, entity_id, MAX(revision) AS last_revision
+                    FROM ledger_sync_changes
+                    WHERE account_id = ? AND revision <= ?
+                    GROUP BY entity_type, entity_id
+                ) latest ON latest.entity_type = c.entity_type AND latest.entity_id = c.entity_id
+                    AND latest.last_revision = c.revision
+                WHERE c.account_id = ?
+                ORDER BY c.entity_type, c.entity_id
                 LIMIT ? OFFSET ?
                 """.trimIndent()
             ).use { statement ->
                 statement.setLong(1, accountId)
-                statement.setInt(2, limit)
-                statement.setInt(3, offset)
+                statement.setLong(2, boundary)
+                statement.setLong(3, accountId)
+                statement.setInt(4, limit)
+                statement.setInt(5, offset)
                 statement.executeQuery().use { result -> buildList { while (result.next()) add(result.toRecord()) } }
             }
+            StoredLedgerSyncSnapshotPage(records, boundary)
         }
 
     override fun push(
@@ -92,6 +110,7 @@ class JdbcLedgerSyncStore(
         now: Long
     ): List<LedgerSyncMutationResultContract> = connection().use { connection ->
         connection.inTransaction {
+            lockAccountForWrite(connection, accountId)
             connection.prepareStatement(
                 "SELECT account_id FROM ledger_sync_profiles WHERE account_id = ? FOR UPDATE"
             ).use { statement ->
@@ -166,6 +185,13 @@ class JdbcLedgerSyncStore(
         now: Long
     ): LedgerSyncResolutionResult = connection().use { connection ->
         connection.inTransaction {
+            lockAccountForWrite(connection, accountId)
+            connection.prepareStatement(
+                "SELECT account_id FROM ledger_sync_profiles WHERE account_id = ? FOR UPDATE"
+            ).use { statement ->
+                statement.setLong(1, accountId)
+                statement.executeQuery().use { result -> check(result.next()) }
+            }
             val conflict = findConflictForUpdate(connection, accountId, conflictId)
                 ?: return@inTransaction LedgerSyncResolutionResult.Missing
             val current = findRecordForUpdate(connection, accountId, conflict.entityType, conflict.entityId)
@@ -514,6 +540,13 @@ class JdbcLedgerSyncStore(
             statement.setLong(1, accountId)
             statement.executeQuery().use { result -> result.next(); result.getLong(1) }
         }
+
+    private fun lockAccountForWrite(connection: Connection, accountId: Long) {
+        connection.prepareStatement("SELECT account_id FROM accounts WHERE account_id = ? FOR UPDATE").use { statement ->
+            statement.setLong(1, accountId)
+            statement.executeQuery().use { result -> check(result.next()) }
+        }
+    }
 
     private fun ResultSet.toRecord(): LedgerSyncRecordContract {
         val type = LedgerSyncEntityTypeContract.valueOf(getString("entity_type"))

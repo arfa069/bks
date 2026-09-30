@@ -149,9 +149,13 @@ class LedgerSyncLocalStore(
             snapshotOperations.mergeSnapshot(records.map { it.toContract() })
         }
 
-    override suspend fun resolved(record: LedgerSyncRecord, conflictId: String) =
+    override suspend fun resolved(
+        record: LedgerSyncRecord,
+        conflictId: String,
+        choice: com.bks.model.domain.sync.LedgerSyncConflictChoice
+    ) =
         database.withTransaction {
-            snapshotOperations.resolved(record.toContract(), conflictId)
+            snapshotOperations.resolved(record.toContract(), conflictId, choice)
         }
 
     private companion object {

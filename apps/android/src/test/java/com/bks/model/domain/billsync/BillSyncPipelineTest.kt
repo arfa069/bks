@@ -12,6 +12,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 class BillSyncPipelineTest {
     private val pipeline = BillSyncPipeline(captureTimeFormatter = { "2026-08-21 10:00" })
@@ -59,6 +61,41 @@ class BillSyncPipelineTest {
         assertFalse(result.recognized)
         assertTrue(result.createdEntries.isEmpty())
         assertEquals(BillSyncFailureReason.CompletedStatusMissing, result.failureReason)
+    }
+
+    @Test
+    fun supportedSeparatorsAndSecondsPreserveTransactionTime() {
+        listOf(
+            "2026/08/19 10:20:30",
+            "2026.08.19 10:20:30",
+            "2026年8月19日 10:20:30",
+            "2026-08-19 10:20:30"
+        ).forEach { time ->
+            val entry = sync("支付成功\n￥12.34\n商户：测试便利店\n交易时间 $time")
+                .createdEntries.single()
+            assertEquals(
+                LocalDateTime.of(2026, 8, 19, 10, 20, 30)
+                    .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(),
+                entry.transactionTimeEpochMillis
+            )
+        }
+    }
+
+    @Test
+    fun absentTimeFallsBackButInvalidDateDoesNot() {
+        assertEquals(
+            LocalDateTime.of(2026, 8, 21, 10, 0)
+                .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(),
+            sync("支付成功\n￥12.34\n商户：测试便利店").createdEntries.single()
+                .transactionTimeEpochMillis
+        )
+        val invalid = sync("支付成功\n￥12.34\n商户：测试便利店\n交易时间 2026-02-30 10:20")
+        assertFalse(invalid.recognized)
+        assertEquals(BillSyncFailureReason.TransactionTimeInvalid, invalid.failureReason)
+        assertEquals(
+            BillSyncFailureReason.TransactionTimeInvalid,
+            sync("支付成功\n￥12.34\n商户：测试便利店\n交易时间 未知").failureReason
+        )
     }
 
     private fun sync(pageText: String): BillSyncResult = pipeline.sync(

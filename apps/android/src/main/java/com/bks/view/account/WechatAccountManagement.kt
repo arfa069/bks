@@ -126,6 +126,11 @@ internal fun WechatAccountManagementPanel(
     LaunchedEffect(operationState.draftResetGeneration) {
         draft = AccountIdentityDraft()
     }
+    LaunchedEffect(operationState.identityPage) {
+        if (operationState.identityPage == AccountIdentityPage.SetPhonePassword && draft.code.isBlank()) {
+            actions.onCloseIdentityPage()
+        }
+    }
     val identityState = draft.toUiState(operationState)
     val profileActionHandler = remember(session, actions) {
         WechatAccountProfileActionHandler(

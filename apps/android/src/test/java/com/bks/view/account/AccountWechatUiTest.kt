@@ -19,6 +19,8 @@ import com.bks.model.domain.account.WechatAuthGateway
 import com.bks.model.domain.account.WechatAuthLaunchResult
 import com.bks.model.domain.account.WechatAuthPurpose
 import com.bks.model.domain.account.wechatSessionFingerprint
+import com.bks.viewmodel.account.AccountManagementOperationState
+import com.bks.viewmodel.account.AccountIdentityPage
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
@@ -215,6 +217,30 @@ class AccountWechatUiTest {
         assertEquals("token-1", verified?.token)
         assertEquals("Aa123456!", repository.lastCompleteIdentifierPassword)
         composeRule.onNodeWithTag("unlink-wechat").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun recreatedPasswordStepWithoutTransientVerificationDraftReturnsToProfile() {
+        val retainedState = mutableStateOf(AccountManagementOperationState(
+            identityPage = AccountIdentityPage.SetPhonePassword,
+            phoneTicket = "retained-ticket"
+        ))
+        var closed = 0
+        composeRule.setContent {
+            WechatAccountManagementPanel(
+                session = AccountSession.SignedIn(null, "token", wechatLinked = true),
+                state = WechatAccountManagementState(retainedState.value, wechatAuthAvailable = true),
+                platform = WechatAccountManagementPlatform(rememberWechatAvatarCache()) { _, _ -> "" },
+                actions = noOpWechatAccountManagementActions {
+                    closed++
+                    retainedState.value = retainedState.value.copy(identityPage = AccountIdentityPage.Idle)
+                }
+            )
+        }
+
+        composeRule.waitUntil { closed == 1 }
+        composeRule.onNodeWithText("设置登录密码").assertDoesNotExist()
+        assertEquals(1, closed)
     }
 
     @Test
@@ -571,7 +597,7 @@ class AccountWechatUiTest {
         composeRule.onNodeWithTag("btn-edit-avatar").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-edit-nickname").assertIsDisplayed()
         composeRule.onNodeWithTag("bind-phone").assertDoesNotExist()
-        composeRule.onNodeWithTag("replace-phone").assertIsDisplayed()
+        composeRule.onNodeWithTag("replace-phone").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("replace-email").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("replace-phone").performScrollTo().performClick()
         composeRule.onNodeWithTag("identity-phone").performTextInput("13900139000")

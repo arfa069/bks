@@ -6,6 +6,7 @@ import com.bks.model.application.account.AccountCloudSettingsOperationResult
 import com.bks.model.application.account.AccountSessionCoordinatorState
 import com.bks.model.application.account.settingsSyncInFlight
 import com.bks.model.domain.ledger.FundingAccountRepository
+import com.bks.model.domain.ledger.FundingAccountSettingsRepository
 import com.bks.model.domain.account.AccountRuntimeState
 import com.bks.model.domain.account.AccountRuntimeStatus
 import com.bks.model.domain.account.AccountSession
@@ -291,6 +292,71 @@ class AccountCloudSettingsCoordinatorTest {
         assertTrue(gateway.writes.isEmpty())
         assertTrue(gateway.defaultWrites.isEmpty())
         assertEquals(null, ledgerRepository.getDefaultFundingAccountSyncId())
+        assertEquals(null, preferencesRepository.getCachedDefaultFundingAccount("account-a")?.syncId)
+        assertTrue(preferencesRepository.getCachedDefaultFundingAccount("account-a")?.pendingUpload == true)
+    }
+
+    @Test
+    fun offlineDefaultSurvivesFailedVerificationLoadAndUploadsOnNextVerification() = runTest {
+        preferencesRepository.setDefaultFundingAccountSyncId(null)
+        val funding = ledgerRepository.createFundingAccount("现金", null)
+        val coordinator = coordinator()
+        coordinator.start()
+        runCurrent()
+        sessionState.value = signedInState("offline", "account-a", AccountRuntimeStatus.OfflineUnverified)
+        runCurrent()
+        assertEquals(AccountCloudSettingsOperationResult.CloudWritesBlocked,
+            coordinator.setDefaultFundingAccount(funding.id))
+        assertEquals(funding.syncId, preferencesRepository.getCachedDefaultFundingAccount("account-a")?.syncId)
+
+        gateway.defaultWriteResult = { _, _ ->
+            CloudAiSettingsGatewayResult.Failure(AiCategorizationFailureReason.NETWORK_FAILURE)
+        }
+        sessionState.value = verifiedState("verified-1", "account-a")
+        advanceUntilIdle()
+        assertEquals(funding.syncId, ledgerRepository.getDefaultFundingAccountSyncId())
+        assertTrue(preferencesRepository.getCachedDefaultFundingAccount("account-a")!!.pendingUpload)
+
+        gateway.defaultWriteResult = { _, syncId ->
+            CloudAiSettingsGatewayResult.Success(AiCategorizationSettings(), syncId, true)
+        }
+        sessionState.value = signedInState("offline-2", "account-a", AccountRuntimeStatus.OfflineUnverified)
+        runCurrent()
+        sessionState.value = verifiedState("verified-2", "account-a")
+        coordinator.state.first { it.loadedToken == "verified-2" }
+        assertEquals(funding.syncId, gateway.defaultWrites.last().second)
+        assertFalse(preferencesRepository.getCachedDefaultFundingAccount("account-a")!!.pendingUpload)
+    }
+
+    @Test
+    fun suspendedDefaultWriteDoesNotCachePreviousAccountsChoiceUnderNewAccount() = runTest {
+        val funding = ledgerRepository.createFundingAccount("现金", null)
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val fundingRepository = object : FundingAccountSettingsRepository by ledgerRepository.domainRepository {
+            override suspend fun setDefaultFundingAccount(fundingAccountId: Long?) {
+                started.complete(Unit)
+                release.await()
+                ledgerRepository.setDefaultFundingAccount(fundingAccountId)
+            }
+        }
+        val coordinator = AccountCloudSettingsCoordinator(
+            sessionState, preferencesRepository, fundingRepository, gateway, backgroundScope
+        )
+        coordinator.start()
+        runCurrent()
+        sessionState.value = verifiedState("token-a", "account-a")
+        coordinator.state.first { it.loadedToken == "token-a" }
+        val setting = async { coordinator.setDefaultFundingAccount(funding.id) }
+        started.await()
+        sessionState.value = verifiedState("token-b", "account-b")
+        runCurrent()
+        release.complete(Unit)
+        setting.await()
+        coordinator.state.first { it.loadedToken == "token-b" }
+
+        assertEquals(null, preferencesRepository.getCachedDefaultFundingAccount("account-b"))
+        assertTrue(gateway.defaultWrites.none { it.first == "token-b" && it.second == funding.syncId })
     }
 
     private fun kotlinx.coroutines.test.TestScope.coordinator() = AccountCloudSettingsCoordinator(

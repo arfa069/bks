@@ -78,6 +78,47 @@ class DiagnosticLogFormatterTest {
         assertFalse(line.contains('\n'))
     }
 
+    @Test
+    fun overlayFormattingKeepsWaitingAndConfirmedOutcomesInsteadOfReportingFailure() {
+        val waiting = formatDiagnosticLogLine(overlayEvent("waiting", "system_window"))
+        val confirmed = formatDiagnosticLogLine(overlayEvent("closed", "confirmed"))
+        assertTrue(waiting.contains("stage=overlay | event=waiting | requestId=opaque-request | paymentSource=ALIPAY"))
+        assertTrue(waiting.endsWith("durationMs=300 | result=waiting:system_window"))
+        assertTrue(confirmed.endsWith("durationMs=300 | result=closed:confirmed"))
+        assertFalse(waiting.contains("失败"))
+        assertFalse(confirmed.contains("失败"))
+    }
+
+    @Test
+    fun overlayFormattingShowsWindowFailureTypeAndOpaqueCorrelationWithoutPayload() {
+        val line = formatDiagnosticLogLine(overlayEvent("failed", "add_view_failed", "SecurityException"))
+        assertTrue(line.contains("requestId=opaque-request | paymentSource=ALIPAY | errorClass=SecurityException"))
+        assertTrue(line.endsWith("result=失败:add_view_failed"))
+        assertFalse(line.contains("text="))
+        assertFalse(line.contains('\n'))
+    }
+
+    private fun overlayEvent(action: String, reason: String, errorClass: String? = null) = DiagnosticEvent(
+        metadata = DiagnosticEventMetadata(
+            timestampEpochMillis = 1_787_704_343_000L,
+            level = DiagnosticLevel.Info,
+            component = DiagnosticComponent.AutomaticBookkeeping,
+            event = BILL_REVIEW_OVERLAY_EVENT,
+            traceId = "opaque-request",
+            source = DiagnosticSource.Accessibility,
+            outcome = action,
+            reason = reason,
+            durationMillis = 300,
+            attributes = buildMap {
+                put("stage", "overlay")
+                put("eventName", action)
+                put("requestId", "opaque-request")
+                put("paymentSource", "ALIPAY")
+                errorClass?.let { put("errorClass", it) }
+            }
+        )
+    )
+
     private fun captureEvent() = DiagnosticEvent(
         metadata = DiagnosticEventMetadata(
             timestampEpochMillis = 1_787_704_343_000L,

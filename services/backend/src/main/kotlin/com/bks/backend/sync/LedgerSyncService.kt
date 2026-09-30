@@ -34,15 +34,25 @@ class LedgerSyncService(
         )
     }
 
-    fun snapshot(accountId: Long, offset: Int, limit: Int): LedgerSyncServiceResult<LedgerSyncSnapshotResponseContract> {
+    fun snapshot(
+        accountId: Long,
+        offset: Int,
+        limit: Int,
+        snapshotCursor: Long? = null
+    ): LedgerSyncServiceResult<LedgerSyncSnapshotResponseContract> {
         if (!isValidLedgerSyncSnapshotRequest(offset, limit)) return LedgerSyncServiceResult.InvalidRequest
-        val records = store.snapshot(accountId, offset, limit + 1)
-        val visible = records.take(limit)
+        if (snapshotCursor != null) {
+            if (snapshotCursor < 0 || snapshotCursor > store.currentCursor(accountId)) {
+                return LedgerSyncServiceResult.InvalidRequest
+            }
+        }
+        val page = store.snapshotAt(accountId, offset, limit + 1, snapshotCursor)
+        val visible = page.records.take(limit)
         return LedgerSyncServiceResult.Success(
             LedgerSyncSnapshotResponseContract(
                 records = visible,
-                nextOffset = (offset + visible.size).takeIf { records.size > limit },
-                currentCursor = store.currentCursor(accountId)
+                nextOffset = (offset + visible.size).takeIf { page.records.size > limit },
+                currentCursor = page.cursor
             )
         )
     }

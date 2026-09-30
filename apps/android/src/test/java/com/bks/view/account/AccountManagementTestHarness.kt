@@ -191,7 +191,8 @@ private fun testAccountManagementActions(
     )
 }
 
-private fun noOpWechatAccountManagementActions() = WechatAccountManagementActions(
+internal fun noOpWechatAccountManagementActions(onCloseIdentityPage: () -> Unit = {}) =
+    WechatAccountManagementActions(
     onStartWechatLink = {},
     onBeginAvatarRead = {},
     onCancelAvatarRead = {},
@@ -199,7 +200,7 @@ private fun noOpWechatAccountManagementActions() = WechatAccountManagementAction
     onAvatarReadFailure = {},
     onIdentityFailure = {},
     onOpenIdentityPage = {},
-    onCloseIdentityPage = {},
+    onCloseIdentityPage = onCloseIdentityPage,
     onIdentityContextChanged = {},
     onClearIdentityError = {},
     onUpdateNickname = {},

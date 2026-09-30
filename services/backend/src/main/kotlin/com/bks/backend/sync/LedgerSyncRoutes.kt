@@ -37,7 +37,7 @@ private fun Route.registerSnapshotRoute(service: LedgerSyncService, accountServi
     post("/account/ledger-sync/snapshot") {
         val accountId = call.verifiedAccountId(accountService) ?: return@post
         val request = call.parseBodyOrReject(LedgerSyncJsonContracts::parseSnapshotRequest) ?: return@post
-        when (val result = service.snapshot(accountId, request.offset, request.limit)) {
+        when (val result = service.snapshot(accountId, request.offset, request.limit, request.snapshotCursor)) {
             is LedgerSyncServiceResult.Success -> call.respondSync(
                 LedgerSyncJsonContracts.encodeSnapshotResponse(result.value)
             )

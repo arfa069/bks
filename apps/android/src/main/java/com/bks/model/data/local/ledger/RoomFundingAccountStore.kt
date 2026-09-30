@@ -22,7 +22,7 @@ internal class RoomFundingAccountStore(
 
     suspend fun setDefaultFundingAccount(fundingAccountId: Long?) = database.withTransaction {
         val syncId = fundingAccountId?.let {
-            requireNotNull(database.fundingAccountDao().getById(it)) { "Funding account not found: $it" }.syncId
+            ensureSyncId(requireNotNull(database.fundingAccountDao().getById(it)) { "Funding account not found: $it" })
         }
         database.localSettingsDao().upsert(
             requireNotNull(database.localSettingsDao().getById()).copy(defaultFundingAccountSyncId = syncId)
@@ -79,6 +79,7 @@ internal class RoomFundingAccountStore(
             ) == 1
         )
         existing.copy(
+            syncId = ensureSyncId(existing),
             sourceScope = sourceScope,
             paymentSource = paymentSource,
             label = normalizedLabel
@@ -125,7 +126,7 @@ internal class RoomFundingAccountStore(
         FundingAccountRemovalResult.Deleted
     }
 
-    internal suspend fun resolve(input: LedgerEntryCommand): Long? {
+    internal suspend fun resolve(input: LedgerEntryCommand, useDefault: Boolean = true): Long? {
         require(input.fundingAccountId == null || input.newFundingAccountLabel.isNullOrBlank()) {
             "Choose an existing funding account or create a new one, not both"
         }
@@ -133,16 +134,16 @@ internal class RoomFundingAccountStore(
             requireNotNull(database.fundingAccountDao().getById(fundingAccountId)) {
                 "Funding account not found: $fundingAccountId"
             }
-            return defaultFundingAccountIdOr(fundingAccountId)
+            return if (useDefault) defaultFundingAccountIdOr(fundingAccountId) else fundingAccountId
         }
         val label = input.newFundingAccountLabel?.trim().orEmpty()
         if (label.isEmpty()) {
-            return defaultFundingAccountIdOr(null)
+            return if (useDefault) defaultFundingAccountIdOr(null) else null
         }
         val scope = fundingAccountScope(input.paymentSource)
         val existing = database.fundingAccountDao().findByScopeAndLabel(scope, label)
         if (existing != null) {
-            return defaultFundingAccountIdOr(existing.id)
+            return if (useDefault) defaultFundingAccountIdOr(existing.id) else existing.id
         }
         val account = FundingAccountEntity(
             syncId = idGenerator(),
@@ -156,7 +157,7 @@ internal class RoomFundingAccountStore(
             requireNotNull(database.fundingAccountDao().findByScopeAndLabel(scope, label)).id
         } else {
             syncRecorder.record(account.copy(id = id))
-            defaultFundingAccountIdOr(id)
+            if (useDefault) defaultFundingAccountIdOr(id) else id
         }
     }
 
@@ -164,6 +165,11 @@ internal class RoomFundingAccountStore(
         val syncId = database.localSettingsDao().getById()?.defaultFundingAccountSyncId ?: return fallback
         return database.fundingAccountDao().findBySyncId(syncId)?.id ?: fallback
     }
+
+    private suspend fun ensureSyncId(account: FundingAccountEntity): String =
+        account.syncId ?: idGenerator().also {
+            check(database.fundingAccountDao().setSyncId(account.id, it) == 1)
+        }
 
     internal suspend fun resolvePending(pending: PendingEntryEntity): Long? {
         pending.fundingAccountId?.let { fundingAccountId ->

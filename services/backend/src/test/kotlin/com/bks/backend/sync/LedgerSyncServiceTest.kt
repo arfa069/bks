@@ -101,6 +101,49 @@ class LedgerSyncServiceTest {
     }
 
     @Test
+    fun snapshotPagesKeepFirstBoundaryAndPullCatchesInterleavedUpdate() {
+        val fixture = fixture()
+        fixture.sync.push(fixture.accountId, "device-a", listOf(bookMutation("m-a", "book-a", 0, "old")))
+        fixture.sync.push(fixture.accountId, "device-a", listOf(bookMutation("m-b", "book-b", 0, "second")))
+        assertEquals(2, fixture.sync.initialize(fixture.accountId).recordCount)
+        val first = fixture.sync.snapshot(fixture.accountId, 0, 1).success()
+        fixture.sync.push(fixture.accountId, "device-a", listOf(bookMutation("m-new", "book-a", 1, "new")))
+
+        val second = fixture.sync.snapshot(fixture.accountId, first.nextOffset!!, 1, first.currentCursor).success()
+        val changes = fixture.sync.pull(fixture.accountId, "device-b", first.currentCursor, 100).success()
+
+        assertEquals("old", (first.records.single().payload as LedgerSyncPayloadContract.LedgerBook).name)
+        assertEquals("book-b", second.records.single().entityId)
+        assertEquals(first.currentCursor, second.currentCursor)
+        assertEquals("new", (changes.records.single().payload as LedgerSyncPayloadContract.LedgerBook).name)
+    }
+
+    @Test
+    fun snapshotOffsetDoesNotShiftWhenEarlierKeyIsInsertedOrDeleted() {
+        val inserted = fixture()
+        inserted.sync.push(inserted.accountId, "device-a", listOf(bookMutation("m-b", "book-b", 0, "B")))
+        inserted.sync.push(inserted.accountId, "device-a", listOf(bookMutation("m-c", "book-c", 0, "C")))
+        assertEquals(2, inserted.sync.initialize(inserted.accountId).recordCount)
+        val beforeInsert = inserted.sync.snapshot(inserted.accountId, 0, 1).success()
+        inserted.sync.push(inserted.accountId, "device-a", listOf(bookMutation("m-a", "book-a", 0, "A")))
+        val afterInsert = inserted.sync.snapshot(inserted.accountId, 1, 1, beforeInsert.currentCursor).success()
+        assertEquals("book-c", afterInsert.records.single().entityId)
+
+        val deleted = fixture()
+        deleted.sync.push(deleted.accountId, "device-a", listOf(bookMutation("d-a", "book-a", 0, "A")))
+        deleted.sync.push(deleted.accountId, "device-a", listOf(bookMutation("d-b", "book-b", 0, "B")))
+        val beforeDelete = deleted.sync.snapshot(deleted.accountId, 0, 1).success()
+        deleted.sync.push(deleted.accountId, "device-a", listOf(
+            bookMutation("d-delete", "book-a", 1, "A").copy(deleted = true, payload = null)
+        ))
+        val afterDelete = deleted.sync.snapshot(deleted.accountId, 1, 1, beforeDelete.currentCursor).success()
+        assertEquals("book-b", afterDelete.records.single().entityId)
+        assertEquals("book-a", deleted.sync.pull(
+            deleted.accountId, "device-b", beforeDelete.currentCursor, 100
+        ).success().records.single().entityId)
+    }
+
+    @Test
     fun categoryBusinessKeyUsesCloudCanonicalIdAndConflictsOnlyWhenAttributesDiffer() {
         val fixture = fixture()
         fixture.sync.push(

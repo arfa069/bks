@@ -81,4 +81,25 @@ class BillBackfillCaptureRuntimeTest {
         runtime.stop()
         runCurrent()
     }
+
+    @Test fun leavingEligibleWechatDetailDuringOcrDiscardsResultAndReconnectNeedsFreshPage() = runTest {
+        val result = CompletableDeferred<String>()
+        var writes = 0
+        var page = BackfillPageSnapshot(WECHAT_PACKAGE_NAME, 9, "账单详情", true)
+        val coordinator = BillBackfillCoordinator(backgroundScope, { writes++; it }, { testScheduler.currentTime })
+        val runtime = BillBackfillCaptureRuntime(coordinator, backgroundScope, { page },
+            { _, _ -> result.await() }, { testScheduler.currentTime })
+        runtime.start()
+        coordinator.start(PaymentSource.WECHAT)
+        advanceTimeBy(1_000); runCurrent()
+        page = page.copy(pageEligible = false)
+        runtime.pageChanged()
+        result.complete(BACKFILL_DETAIL)
+        runCurrent()
+        assertEquals(0, writes)
+        runtime.stop()
+        runtime.start()
+        advanceTimeBy(2_000); runCurrent()
+        assertEquals(0, writes)
+    }
 }

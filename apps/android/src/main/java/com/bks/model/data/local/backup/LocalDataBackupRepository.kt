@@ -89,7 +89,10 @@ class LocalDataBackupRepository(
                 database.ledgerSyncDao().deleteAllConflicts()
                 database.ledgerSyncDao().unblockAllMetadata()
                 database.ledgerSyncDao().deleteAllOutbox()
-                LocalSyncMutationRecorder(database, System::currentTimeMillis).reconcileAll()
+                LocalSyncMutationRecorder(database, System::currentTimeMillis).apply {
+                    ensureFundingSyncIds()
+                    reconcileAll()
+                }
             }
         }
     }

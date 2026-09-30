@@ -3,6 +3,7 @@ package com.bks.model.data.local.diagnostics
 import com.bks.model.data.local.diagnostics.AndroidDiagnosticLogRepository
 import com.bks.model.data.local.diagnostics.DiagnosticPlainTextStore
 import com.bks.model.domain.diagnostics.BILL_SYNC_CAPTURE_BATCH_EVENT
+import com.bks.model.domain.diagnostics.BILL_REVIEW_OVERLAY_EVENT
 import com.bks.model.domain.diagnostics.DiagnosticComponent
 import com.bks.model.domain.diagnostics.DiagnosticEvent
 import com.bks.model.domain.diagnostics.DiagnosticEventMetadata
@@ -149,6 +150,28 @@ class AndroidDiagnosticLogRepositoryTest {
                 it.sensitivePayload.fields[DiagnosticSensitiveField.PageText]
             }
         )
+    }
+
+    @Test
+    fun overlayLifecycleKeepsSeparateCandidateCorrelationsAndObeysDiagnosticSetting() = runBlocking {
+        val repository = fixture(isDebugBuild = true).repository
+        fun overlay(id: String) = DiagnosticEvent(DiagnosticEventMetadata(
+            level = DiagnosticLevel.Info,
+            component = DiagnosticComponent.AutomaticBookkeeping,
+            event = BILL_REVIEW_OVERLAY_EVENT,
+            traceId = id,
+            source = DiagnosticSource.Accessibility,
+            outcome = "requested",
+            attributes = mapOf("stage" to "overlay", "requestId" to id)
+        ))
+        repository.recordNow(overlay("opaque-first"))
+        repository.recordNow(overlay("opaque-second"))
+        repository.setEnabled(false)
+        repository.recordNow(overlay("disabled"))
+        repository.refresh()
+
+        assertEquals(listOf("opaque-second", "opaque-first"), repository.events.value.map { it.metadata.traceId })
+        assertTrue(repository.events.value.all { it.metadata.suppressedCount == 0 && it.sensitivePayload.fields.isEmpty() })
     }
 
     @Test
