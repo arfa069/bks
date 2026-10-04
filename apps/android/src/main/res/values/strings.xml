@@ -1,5 +1,5 @@
 <resources>
     <string name="app_name">阿喵记账</string>
     <string name="bill_sync_accessibility_label">自动记账</string>
-    <string name="bill_sync_accessibility_description">自动记账读取可见、非输入框文字；手动开始补录后，文字不足时可截图识别所选应用的账单详情。补录截图仅在本机内存中处理，不保存、不上传，不操作其他应用。结果需在待确认中审核；自动记账诊断日志的留存规则详见合规与隐私。</string>
+    <string name="bill_sync_accessibility_description">自动记账优先读取可见、非输入框文字；仅已验证且文字为空的微信专用支付窗口可限次本机截图识别。手动补录可在安全账单文字不足时本机截图识别。图片不保存、不上传，不操作其他应用。结果需在待确认中审核；诊断日志的留存规则详见合规与隐私。</string>
 </resources>

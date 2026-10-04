@@ -6,6 +6,9 @@ internal class CaptureWindowTracker {
     private val deferredCaptures = mutableMapOf<Pair<String, Int>, BillSyncCaptureBatch>()
 
     @Synchronized
+    fun isAccepted(packageName: String, windowId: Int): Boolean = accepted.containsKey(packageName to windowId)
+
+    @Synchronized
     fun acceptIfNew(packageName: String, windowId: Int): Boolean {
         val key = packageName to windowId
         val existing = accepted[key]

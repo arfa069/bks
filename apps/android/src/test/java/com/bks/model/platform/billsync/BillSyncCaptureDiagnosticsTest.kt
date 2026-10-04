@@ -29,6 +29,22 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class BillSyncCaptureDiagnosticsTest {
     @Test
+    fun wechatAdmissionMetadataDoesNotExposePageText() {
+        val recorder = InMemoryDiagnosticRecorder()
+        val attributes = mapOf("wechatStateClass" to "android.widget.FrameLayout", "wechatPaymentWin" to "-")
+        recorder.recordBillSyncCaptureBatch(
+            batch = batch(WECHAT_PACKAGE_NAME),
+            readableCapture = ReadablePageCapture("不保存微信正文", 0, false, "wechat_window_unverified", attributes),
+            details = details(WECHAT_PACKAGE_NAME, 7),
+            outcome = BillSyncCaptureOutcome.Failed("wechat_window_unverified")
+        )
+        val event = recorder.events.single()
+        assertEquals("wechat_window_unverified", event.metadata.reason)
+        assertEquals("android.widget.FrameLayout", event.metadata.attributes["wechatStateClass"])
+        assertEquals("", event.sensitivePayload.fields[DiagnosticSensitiveField.PageText])
+    }
+
+    @Test
     fun alipayBatchRecordsAggregatedEventsNodesPlaintextAndActualInsertCount() {
         val recorder = InMemoryDiagnosticRecorder()
         val batch = batch(ALIPAY_PACKAGE_NAME)

@@ -26,6 +26,9 @@ yyyy-MM-dd HH:mm:ss | stage=capture | session=4 | event=WINDOW_STATE_CHANGED×1 
 - `runtime | event=DISPATCH_DELAY` 的 `main_thread_paused` 表示工作线程正常而主线程延迟，`process_paused` 表示工作探针本身也延迟，`device_sleep` 表示 elapsed realtime 延迟但 uptime 正常。双探针都正常而 capture/wave 的 `frameworkDeliveryMs` 很高时，延迟位于 Android Accessibility framework 投递 callback 之前。
 - `overlay | event=... | requestId=... | paymentSource=... | durationMs=...` 可串联一次提示。`application_root_unavailable`/`application_window_unavailable`/`overlay_parent_unavailable`/`system_window`/`settings_unavailable` 表示有限等待；`foreground_timeout`、`payment_app_left`、`device_locked`、`automatic_disabled`、`prompt_disabled`、`screen_off` 和 `service_closed` 表示请求终止；`candidate_unavailable`/`candidate_stale` 表示候选已不可展示；`load_failed`/`add_view_failed` 附 `errorClass`。确认、稍后、关闭及返回分别记录关闭原因，不把留在待确认队列的候选当作已入账。
 - 支付宝批次的 `text` 直接显示完整采集正文；非支付宝批次的 `text` 为空。页面仍支持级别、组件以及事件、原因、关联 ID 和正文的统一文本筛选。
+- 微信窗口准入失败单独记录 `wechat_window_unverified`，不再混同于读取后的 `blank_text`。微信批次另附 `wechatStateClass`、`wechatStateWin`、`wechatPaymentWin`，分别表示最近窗口状态事件的类名、窗口 ID 和已验证支付窗口 ID；无值时为 `-` 或 `-1`。只保存类名与窗口元数据，仍不保存微信正文，用于区分类名未适配、窗口不匹配及验证状态被清除。
+- 微信限定空文字窗口的本机 OCR 批次标记 `captureMethod=local_ocr`，不保存截图或 OCR 原文。`wechat_ocr_stale` 表示页面/会话/开关已变化，`wechat_ocr_in_flight` 表示已有识别，`wechat_ocr_attempts_exhausted` 表示本次页面验证修订已尝试，`wechat_ocr_no_result` 表示三次内未获得完整成功页结构（包括截图失败或超时）。成功仍记录 `inserted`，弹框结果通过 `bill_review_overlay` 关联核实。
+- `ocrFailure` 仅记录固定失败分类：`screenshot_or_recognizer_unavailable`、`text_limit` 或解析器拒绝代码（如 `blank_text`、`amount_missing`、`context_missing`）；不附图片、OCR 原文或异常 message。
 - 从进入诊断页到离开诊断页，窗口全程启用 `FLAG_SECURE`，禁止系统截图或录屏；页面不再通过遮罩或二次确认隐藏正文。
 - 关闭开关只停止写入新事件，不删除历史。
 - “清空”需要二次确认，会删除现行 `.log` 分段、遗留 `.aadlog` 分段和遗留 Android Keystore 诊断密钥；开关状态保持不变。

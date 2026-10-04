@@ -124,6 +124,103 @@ class AccessibilityPageReaderTest {
         assertNull(selectCaptureRoot(bubble, 9) { emptyList() }.root)
     }
 
+    @Test
+    fun sameWindowChildEventsKeepPaymentAdmissionButCannotEstablishIt() {
+        val root = node("支付成功\n美团\n￥3.99\n返回商家", WECHAT_PACKAGE_NAME, 9)
+        val reader = AccessibilityPageReader({ listOf(root) }, { 0L })
+        val widget = "android.widget.FrameLayout"
+        reader.observeWindow(windowEvent(widget, 9))
+        assertEquals("wechat_window_unverified", reader.read(root).failureReason)
+        reader.observeWindow(windowEvent("com.tencent.mm.plugin.wallet_core.ui.WalletOrderInfoNewUI", 9))
+        for (className in listOf(widget, "android.widget.TextView", "android.view.View")) {
+            reader.observeWindow(windowEvent(className, 9))
+            val captured = reader.read(root)
+            assertEquals(root.text.toString(), captured.pageText)
+            assertEquals(className, captured.diagnosticAttributes["wechatStateClass"])
+            assertEquals("9", captured.diagnosticAttributes["wechatPaymentWin"])
+        }
+        reader.observeWindow(windowEvent(widget, 10))
+        assertEquals(root.text.toString(), reader.read(root).pageText)
+        assertEquals("wechat_window_unverified", reader.read(node("支付成功", WECHAT_PACKAGE_NAME, 10)).failureReason)
+    }
+
+    @Test
+    fun dedicatedLitePaymentHostIsAcceptedButGenericLiteAndBackgroundWebviewAreNot() {
+        val root = node("支付成功\n美团\n￥2.99\n返回商家", WECHAT_PACKAGE_NAME, 9)
+        val reader = AccessibilityPageReader({ listOf(root) }, { 0L })
+        reader.observeWindow(windowEvent("com.tencent.mm.plugin.lite.ui.WxaLiteAppPayTransparentLiteUI", 9))
+        assertEquals(root.text.toString(), reader.read(root).pageText)
+        reader.observeWindow(windowEvent("com.tencent.mm.plugin.webview.ui.tools.MMWebViewUI", 8))
+        assertEquals(root.text.toString(), reader.read(root).pageText)
+        assertEquals("wechat_window_unverified", reader.read(node("支付成功", WECHAT_PACKAGE_NAME, 8)).failureReason)
+        for (className in listOf(
+            "com.tencent.mm.plugin.lite.ui.WxaLiteAppUI",
+            "com.tencent.mm.plugin.webview.ui.tools.MMWebViewUI",
+            "com.tencent.mm.plugin.lite.ui.WxaLiteAppPayTransparentLiteUIFake"
+        )) {
+            reader.observeWindow(windowEvent(className, 9))
+            assertEquals("wechat_window_unverified", reader.read(root).failureReason)
+        }
+    }
+
+    @Test
+    fun removedOrUnknownWindowCannotRetainPaymentAdmission() {
+        val root = node("支付成功", WECHAT_PACKAGE_NAME, 9)
+        val reader = AccessibilityPageReader({ listOf(root) }, { 0L })
+        val payment = "com.tencent.mm.plugin.wallet_core.ui.WalletOrderInfoNewUI"
+        for (className in listOf("com.tencent.mm.ui.chatting.ChattingUI", "com.tencent.mm.plugin.webview.ui.tools.WebViewUI")) {
+            reader.observeWindow(windowEvent(payment, 9))
+            reader.observeWindow(windowEvent(className, 9))
+            reader.observeWindow(windowEvent("android.widget.FrameLayout", 9))
+            assertEquals("wechat_window_unverified", reader.read(root).failureReason)
+        }
+        reader.observeWindow(windowEvent(payment, 9))
+        reader.observeWindow(windowEvent(payment, 9).apply {
+            eventType = AccessibilityEvent.TYPE_WINDOWS_CHANGED
+            org.robolectric.util.ReflectionHelpers.setField(this, "mWindowChangeTypes", AccessibilityEvent.WINDOWS_CHANGE_REMOVED)
+        })
+        assertEquals("wechat_window_unverified", reader.read(root).failureReason)
+    }
+
+    @Test
+    fun automaticOcrRequiresExactLiteHostAndRejectsSensitiveNodesAndStaleTokens() {
+        val root = node(packageName = WECHAT_PACKAGE_NAME, windowId = 9)
+        val reader = AccessibilityPageReader({ listOf(root) }, { 0L })
+        assertNull(reader.ocrToken(root))
+        reader.observeWindow(windowEvent("com.tencent.mm.plugin.wallet_core.ui.WalletOrderInfoNewUI", 9))
+        assertNull(reader.ocrToken(root))
+        reader.observeWindow(windowEvent("com.tencent.mm.plugin.lite.ui.WxaLiteAppPayTransparentLiteUI", 9))
+        val token = requireNotNull(reader.ocrToken(root))
+        assertNull(reader.ocrToken(node(packageName = WECHAT_PACKAGE_NAME, windowId = 10)))
+        root.isEditable = true
+        assertNull(reader.ocrToken(root))
+        root.isEditable = false
+        root.isPassword = true
+        assertNull(reader.ocrToken(root))
+        root.isPassword = false
+        reader.observeWindow(windowEvent("com.tencent.mm.ui.chatting.ChattingUI", 9))
+        assertNull(reader.ocrToken(root))
+        reader.observeWindow(windowEvent("com.tencent.mm.plugin.lite.ui.WxaLiteAppPayTransparentLiteUI", 9))
+        assertTrue(requireNotNull(reader.ocrToken(root)) > token)
+        reader.resetWindow()
+        assertNull(reader.ocrToken(root))
+    }
+
+    @Test
+    fun delayedLauncherEventCannotRevokeVerifiedForegroundButActualAppSwitchDoes() {
+        val payment = node(packageName = WECHAT_PACKAGE_NAME, windowId = 9)
+        var active = payment
+        val reader = AccessibilityPageReader({ listOf(active) }, { 0L })
+        reader.observeWindow(windowEvent("com.tencent.mm.plugin.lite.ui.WxaLiteAppPayTransparentLiteUI", 9))
+        val token = requireNotNull(reader.ocrToken(payment))
+        val launcher = windowEvent("com.miui.home.launcher.Launcher", 5).apply { packageName = "com.miui.home" }
+        reader.observeWindow(launcher)
+        assertEquals(token, reader.ocrToken(payment))
+        active = node(packageName = "com.miui.home", windowId = 5)
+        reader.observeWindow(launcher)
+        assertNull(reader.ocrToken(payment))
+    }
+
     private fun windowEvent(className: String, windowId: Int): AccessibilityEvent =
         AccessibilityEvent().apply {
             eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED

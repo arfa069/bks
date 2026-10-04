@@ -246,7 +246,7 @@ internal fun DiagnosticRecorder.recordBillSyncCaptureBatch(
                     nodeCount = readableCapture?.visitedNodeCount,
                     nodeLimitReached = readableCapture?.nodeLimitReached == true,
                     insertedCount = result.insertedCount,
-                    attributes = captureAttributes(batch, details)
+                    attributes = captureAttributes(batch, details) + readableCapture?.diagnosticAttributes.orEmpty()
                 ),
                 sensitivePayload = DiagnosticSensitivePayload(
                     mapOf(DiagnosticSensitiveField.PageText to pageText)

@@ -2,6 +2,7 @@ package com.bks.model.domain.billsync
 
 import java.math.BigDecimal
 import java.math.RoundingMode
+import com.bks.model.domain.ledger.PaymentSource
 
 data class ParsedBillEntry(
     val merchantTitle: String,
@@ -30,15 +31,28 @@ internal data class BillPageParseResult(
 )
 
 class BillPageParser {
-    fun parse(pageText: String, fallbackTransactionTimeText: String): List<ParsedBillEntry> =
-        parseWithDiagnostics(pageText, fallbackTransactionTimeText).entries
+    internal fun wechatOcrFailure(pageText: String): BillSyncFailureReason? = parseWithDiagnostics(
+        pageText, "", PaymentSource.WECHAT, requireWechatContext = true
+    ).failureReason
+    fun parse(
+        pageText: String,
+        fallbackTransactionTimeText: String,
+        paymentSource: PaymentSource = PaymentSource.OTHER
+    ): List<ParsedBillEntry> = parseWithDiagnostics(pageText, fallbackTransactionTimeText, paymentSource).entries
 
     @Suppress("CyclomaticComplexMethod")
     internal fun parseWithDiagnostics(
         pageText: String,
-        fallbackTransactionTimeText: String
+        fallbackTransactionTimeText: String,
+        paymentSource: PaymentSource = PaymentSource.OTHER,
+        requireWechatContext: Boolean = false
     ): BillPageParseResult {
-        val lines = pageText.normalizedLines()
+        val normalizedPage = pageText.normalizedLines().joinToString("\n")
+        val lines = if (paymentSource == PaymentSource.WECHAT) {
+            normalizedPage.replace(SPLIT_CURRENCY_REGEX, "$1$2").normalizedLines()
+        } else {
+            normalizedPage.normalizedLines()
+        }
         val normalizedText = lines.joinToString("\n")
         if (normalizedText.isBlank()) {
             return BillPageParseResult(emptyList(), BillSyncFailureReason.BlankText)
@@ -71,11 +85,12 @@ class BillPageParser {
             return BillPageParseResult(emptyList(), reason)
         }
         val amount = amounts.single()
-        if (CONTEXT_LABELS.none(normalizedText::contains)) {
+        val merchant = extractMerchant(lines, amount)
+        if ((requireWechatContext || CONTEXT_LABELS.none(normalizedText::contains)) &&
+            !hasWechatResultContext(lines, amount, merchant, paymentSource)) {
             return BillPageParseResult(emptyList(), BillSyncFailureReason.ContextMissing)
         }
 
-        val merchant = extractMerchant(lines, amount)
         val title = merchant ?: FALLBACK_MERCHANT_TITLE
         val kind = when {
             completedStatuses.any { it.startsWith("退款") } -> "退款"
@@ -109,6 +124,22 @@ class BillPageParser {
                 )
             )
         )
+    }
+
+    private fun hasWechatResultContext(
+        lines: List<String>,
+        amount: Long,
+        merchant: String?,
+        paymentSource: PaymentSource
+    ): Boolean {
+        if (paymentSource != PaymentSource.WECHAT || merchant == null || "返回商家" !in lines) return false
+        val successIndex = lines.indexOf("支付成功")
+        val returnIndex = lines.indexOf("返回商家")
+        if (successIndex < 0 || returnIndex <= successIndex) return false
+        return lines.subList(successIndex + 1, returnIndex).zipWithNext().any { (title, price) ->
+            title.normalizeMerchantValue() == merchant && PLAIN_AMOUNT_REGEX.matches(price) &&
+                currencyAmounts(price).singleOrNull() == amount
+        }
     }
 
     private fun extractMerchant(lines: List<String>, amount: Long): String? {
@@ -228,6 +259,7 @@ private val AMOUNT_REGEX = Regex(
 private val PLAIN_AMOUNT_REGEX = Regex(
     "^[+-]?(?:[¥￥]\\s*)?[0-9]{1,9}(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?(?:\\s*元)?$"
 )
+private val SPLIT_CURRENCY_REGEX = Regex("(?m)^([¥￥])\\n([0-9]{1,9}(?:\\.[0-9]{1,2})?)$")
 private val MERCHANT_WHITESPACE_REGEX = Regex("[\\s\\u3000]+")
 private val TRANSACTION_TIME_REGEX = Regex(
     "\\d{4}[-/.年]\\d{1,2}[-/.月]\\d{1,2}(?:日)?\\s+\\d{1,2}:\\d{2}(?::\\d{2})?"
@@ -248,14 +280,14 @@ private val CONTEXT_LABELS = listOf(
     "支付方式", "交易时间", "创建时间", "账单", "交易方式"
 )
 private val MERCHANT_LABELS = listOf("商户名称", "商户", "收款方", "付款方", "交易对象", "对方", "商品")
-private val MERCHANT_NAVIGATION_LABELS = setOf("回首页", "完成", "返回", "全部账单", "账单详情", "交易详情", "账单明细", "支付凭证")
+private val MERCHANT_NAVIGATION_LABELS = setOf("回首页", "完成", "返回", "返回商家", "全部账单", "账单详情", "交易详情", "账单明细", "支付凭证")
 private val BILL_DETAIL_TITLES = setOf("账单详情", "交易详情", "账单明细", "支付凭证")
 private val DIRECTIONAL_AMOUNT_REGEX = Regex("(?:支出|收入)\\s*[0-9]+(?:\\.[0-9]{1,2})?\\s*元")
 private val PAYMENT_METHOD_REGEX = Regex(
     "^(?:花呗(?:分期)?|余额宝|余额|支付宝余额|银行卡|信用卡|储蓄卡|借记卡|信用购|" +
         ".{1,24}银行(?:信用购|信用卡|储蓄卡|借记卡|贷记卡))(?:\\s*[（(][^()（）]{1,24}[）)])?$"
 )
-private val MERCHANT_PROMOTION_TEXT = listOf("优惠券", "支付宝积分", "立即领", "免费领", "可兑换", "支付遇财神")
+private val MERCHANT_PROMOTION_TEXT = listOf("优惠券", "支付宝积分", "立即领", "免费领", "可兑换", "支付遇财神", "摇一摇")
 private val PAYMENT_INITIATION_LABELS = setOf(
     "确认付款", "立即付款", "立即支付", "继续支付", "待支付", "待付款",
     "输入支付密码", "请输入支付密码", "请输入付款密码"

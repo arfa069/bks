@@ -10,6 +10,34 @@ import org.junit.Test
 
 class BillPageParserTest {
     @Test
+    fun compactWechatResultRecognizesMerchantAndSplitCurrencyOnFirstRead() {
+        listOf("￥3.99", "¥\n3.99").forEach { price ->
+            val text = "支付成功\n美团\n$price\n摇一摇，有优惠\n返回商家"
+            val result = BillSyncPipeline().sync(text, 1_790_935_000_000L, com.bks.model.domain.ledger.PaymentSource.WECHAT)
+            assertTrue(result.recognized)
+            assertEquals(399L, result.createdEntries.single().amountMinor)
+            assertEquals("美团", result.createdEntries.single().merchantTitle)
+            assertTrue(!result.merchantMissing)
+            assertEquals(com.bks.model.domain.ledger.PaymentSource.WECHAT, result.createdEntries.single().source)
+            assertTrue(parser.parse(text, FALLBACK_TIME).isEmpty())
+        }
+    }
+
+    @Test
+    fun compactWechatResultRequiresSuccessMerchantUniqueAmountAndReturnAction() {
+        listOf(
+            "支付成功\n￥3.99\n返回商家",
+            "支付成功\n美团\n￥3.99",
+            "支付中\n美团\n￥3.99\n返回商家",
+            "支付成功\n美团\n￥3.99\n￥9.99\n返回商家",
+            "返回商家\n支付成功\n美团\n￥3.99",
+            "支付成功\n摇一摇，有优惠\n￥3.99\n返回商家"
+        ).forEach { text ->
+            assertTrue(text, parser.parse(text, FALLBACK_TIME, com.bks.model.domain.ledger.PaymentSource.WECHAT).isEmpty())
+        }
+    }
+
+    @Test
     fun wechatPaymentResultAndChatSummaryStayDistinct() {
         val parser = BillPageParser()
         val payment = parser.parse(

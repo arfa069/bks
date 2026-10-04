@@ -22,7 +22,7 @@ internal data class BackfillPageSnapshot(
     val pageEligible: Boolean = true
 )
 
-/** All reads belong to a live, explicit session. No screenshot is taken by the automatic path. */
+/** These reads belong to a live, explicit backfill session; automatic OCR has a separate strict gate. */
 internal class BillBackfillCaptureRuntime(
     private val coordinator: BillBackfillCoordinator,
     private val scope: CoroutineScope,

@@ -14,9 +14,22 @@ internal class AccessibilityPageReader(
 ) {
     private val wechatWindowGate = WechatPaymentWindowGate()
 
-    fun observeWindow(event: AccessibilityEvent) = wechatWindowGate.observe(event)
+    fun observeWindow(event: AccessibilityEvent) {
+        val activeWechatWindow = if (wechatWindowGate.hasVerifiedWindow() &&
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            event.packageName?.toString() != WECHAT_PACKAGE_NAME) {
+            rootsProvider(AssistsCore.NodeLookupScope.ActiveWindow).singleOrNull()
+                ?.takeIf { it.packageName?.toString() == WECHAT_PACKAGE_NAME }?.windowId
+        } else null
+        wechatWindowGate.observe(event, activeWechatWindow)
+    }
 
     fun resetWindow() = wechatWindowGate.reset()
+
+    fun ocrToken(root: AccessibilityNodeInfo): Long? =
+        if (root.packageName?.toString() == WECHAT_PACKAGE_NAME && !root.hasSensitiveBackfillInput()) {
+            wechatWindowGate.ocrToken(root.windowId)
+        } else null
 
     fun lookup(
         trigger: CaptureTrigger,
@@ -40,12 +53,19 @@ internal class AccessibilityPageReader(
         )
     }
 
-    fun read(root: AccessibilityNodeInfo): ReadablePageCapture =
-        if (root.packageName?.toString() == WECHAT_PACKAGE_NAME && !wechatWindowGate.allows(root.windowId)) {
-            ReadablePageCapture("", 0, false)
+    fun read(root: AccessibilityNodeInfo): ReadablePageCapture {
+        if (root.packageName?.toString() != WECHAT_PACKAGE_NAME) return readablePageCollector(root)
+        val attributes = wechatWindowGate.diagnosticAttributes()
+        return if (!wechatWindowGate.allows(root.windowId)) {
+            ReadablePageCapture(
+                "", 0, false,
+                failureReason = "wechat_window_unverified",
+                diagnosticAttributes = attributes
+            )
         } else {
-            readablePageCollector(root)
+            readablePageCollector(root).copy(diagnosticAttributes = attributes)
         }
+    }
 }
 
 internal data class TimedCaptureRootLookup(
@@ -96,7 +116,9 @@ internal fun selectCaptureRoot(
 internal data class ReadablePageCapture(
     val pageText: String,
     val visitedNodeCount: Int,
-    val nodeLimitReached: Boolean
+    val nodeLimitReached: Boolean,
+    val failureReason: String? = null,
+    val diagnosticAttributes: Map<String, String> = emptyMap()
 )
 
 internal fun AccessibilityNodeInfo.collectReadableText(): String = collectReadablePageCapture().pageText

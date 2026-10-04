@@ -37,6 +37,7 @@ class BillSyncAccessibilityService : AssistsService() {
         reviewOverlayHost = (application as com.bks.model.platform.app.BksApplication)
             .createReviewOverlayHost(this)
         captureCoordinator.setInsertedListener { entries -> reviewOverlayHost?.offer(entries) }
+        captureCoordinator.setScreenshotRecognizer(backfillOcr::recognize, backfillOcr::screenReady)
         captureCoordinator.onServiceConnected()
         backfillRuntime.start()
     }
@@ -66,6 +67,7 @@ class BillSyncAccessibilityService : AssistsService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        captureCoordinator.setScreenshotRecognizer(null)
         captureCoordinator.setInsertedListener { }
         reviewOverlayHost?.close()
         reviewOverlayHost = null
@@ -76,6 +78,7 @@ class BillSyncAccessibilityService : AssistsService() {
     }
 
     override fun onDestroy() {
+        captureCoordinator.setScreenshotRecognizer(null)
         captureCoordinator.setInsertedListener { }
         reviewOverlayHost?.close()
         reviewOverlayHost = null

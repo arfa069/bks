@@ -52,6 +52,18 @@ internal class BillSyncCaptureCoordinator(
     private val processStartElapsedMillis = runCatching(processStartElapsedProvider).getOrNull()
     private val windowTracker = CaptureWindowTracker()
     private val pageReader = AccessibilityPageReader(rootsProvider, uptimeClock)
+    private val wechatOcr = WechatPaymentOcr()
+    @Volatile private var screenshotRecognizer: (suspend (Int, () -> Boolean) -> String?)? = null
+    @Volatile private var ocrScreenReady: () -> Boolean = { false }
+    @Volatile private var enabledRevision = 0L
+
+    fun setScreenshotRecognizer(
+        recognizer: (suspend (Int, () -> Boolean) -> String?)?,
+        screenReady: () -> Boolean = { false }
+    ) {
+        screenshotRecognizer = recognizer
+        ocrScreenReady = screenReady
+    }
     private val pendingCaptures = mutableMapOf<CaptureTrigger, PendingCapture>()
     private var enabledObserver: Job? = null
     private var captureSession: BillSyncCaptureSession? = null
@@ -78,6 +90,7 @@ internal class BillSyncCaptureCoordinator(
                 val changed = automaticBookkeepingEnabled != enabled
                 automaticBookkeepingEnabled = enabled
                 if (changed) {
+                    enabledRevision += 1
                     diagnosticRecorder.recordBillSyncSettingEvent(
                         enabled = enabled,
                         timestampEpochMillis = clock(),
@@ -336,7 +349,7 @@ internal class BillSyncCaptureCoordinator(
         }
     }
 
-    private fun captureBatch(
+    private suspend fun captureBatch(
         batch: BillSyncCaptureBatch,
         eventSnapshot: AccessibilityEvent? = null
     ) {
@@ -354,7 +367,7 @@ internal class BillSyncCaptureCoordinator(
     }
 
     @Suppress("LongMethod", "CyclomaticComplexMethod")
-    private fun captureCurrentWindow(
+    private suspend fun captureCurrentWindow(
         batch: BillSyncCaptureBatch,
         eventSnapshot: AccessibilityEvent?
     ) {
@@ -462,11 +475,20 @@ internal class BillSyncCaptureCoordinator(
             val collectStartedAt = uptimeClock()
             readableCapture = pageReader.read(root)
             collectMillis = (uptimeClock() - collectStartedAt).coerceAtLeast(0L)
-            val captured = requireNotNull(readableCapture)
-            BillSyncCaptureLog.collected(activePackage, root.windowId, captured.pageText)
+            val (captured, ocrIsCurrent) = completeWithOcr(session, root, requireNotNull(readableCapture))
+            readableCapture = captured
+            if (captured.failureReason != null) {
+                val outcome = if (captured.failureReason == "already_captured_window") {
+                    BillSyncCaptureOutcome.NotInserted(captured.failureReason)
+                } else BillSyncCaptureOutcome.Failed(captured.failureReason)
+                recordOutcome(outcome)
+                return
+            }
+            // OCR and WeChat text never enter Logcat or persistent diagnostic payloads.
+            if (activePackage == ALIPAY_PACKAGE_NAME) BillSyncCaptureLog.collected(activePackage, root.windowId, captured.pageText)
             recordWaveMetrics(outcome = null)
             val handedOff = synchronized(this) {
-                if (captureSession !== session) return@synchronized false
+                if (captureSession !== session || ocrIsCurrent?.invoke() == false) return@synchronized false
                 handoffSanitizedCapture(
                     capture = SanitizedBillSyncCapture(activePackage, root.windowId, captured.pageText),
                     windowTracker = windowTracker,
@@ -474,6 +496,7 @@ internal class BillSyncCaptureCoordinator(
                         recognizeWithTiming(pageText, paymentSource) { recognizeMillis = it }
                     },
                     persist = { result ->
+                        if (ocrIsCurrent?.invoke() == false) throw CancellationException("OCR page changed")
                         val complete = completeMissingMerchant(result) {
                             withContext(captureDispatcher) {
                                 readMerchantRetry(session, activePackage, requireNotNull(capturedWindowId))
@@ -511,6 +534,38 @@ internal class BillSyncCaptureCoordinator(
             recordOutcome(BillSyncCaptureOutcome.Failed("capture_failed"))
             BillSyncCaptureLog.failed(trigger.packageName, trigger.windowId, error)
         }
+    }
+
+    private suspend fun completeWithOcr(
+        session: BillSyncCaptureSession,
+        root: AccessibilityNodeInfo,
+        captured: ReadablePageCapture
+    ): Pair<ReadablePageCapture, (() -> Boolean)?> {
+        if (captured.failureReason != null || captured.pageText.isNotBlank() ||
+            root.packageName?.toString() != WECHAT_PACKAGE_NAME) return captured to null
+        if (windowTracker.isAccepted(WECHAT_PACKAGE_NAME, root.windowId)) {
+            return captured.copy(failureReason = "already_captured_window") to null
+        }
+        val token = pageReader.ocrToken(root) ?: return captured to null
+        val recognizer = screenshotRecognizer ?: return captured to null
+        val revision = enabledRevision
+        val stillCurrent = { isCurrentOcrPage(session, root.windowId, token, revision) }
+        val ocr = wechatOcr.read(token, root.windowId, stillCurrent, recognizer)
+        return captured.copy(
+            pageText = ocr.text.orEmpty(),
+            failureReason = ocr.reason,
+            diagnosticAttributes = captured.diagnosticAttributes + mapOf(
+                "captureMethod" to "local_ocr", "ocrFailure" to (ocr.failureDetail ?: "-")
+            )
+        ) to stillCurrent
+    }
+
+    private fun isCurrentOcrPage(session: BillSyncCaptureSession, windowId: Int, token: Long, revision: Long): Boolean {
+        if (synchronized(this) { captureSession !== session } || !automaticBookkeepingEnabled ||
+            enabledRevision != revision) return false
+        if (manualCaptureActive(WECHAT_PACKAGE_NAME) || !ocrScreenReady()) return false
+        val root = rootsProvider(AssistsCore.NodeLookupScope.ActiveWindow).singleOrNull() ?: return false
+        return root.windowId == windowId && pageReader.ocrToken(root) == token && pageReader.read(root).pageText.isBlank()
     }
 
     private fun readMerchantRetry(session: BillSyncCaptureSession, packageName: String, windowId: Int): BillSyncResult? {

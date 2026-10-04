@@ -34,7 +34,8 @@ class BillSyncPipeline(
     ): BillSyncResult {
         val parseResult = parser.parseWithDiagnostics(
             pageText,
-            captureTimeFormatter(capturedAtEpochMillis)
+            captureTimeFormatter(capturedAtEpochMillis),
+            paymentSource
         )
         if (parseResult.entries.isEmpty()) {
             return BillSyncResult(

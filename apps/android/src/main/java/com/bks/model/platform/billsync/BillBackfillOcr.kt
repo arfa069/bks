@@ -58,7 +58,7 @@ internal class BillBackfillOcr(private val service: AccessibilityService) {
             }
         }
 
-    private suspend fun recognizeBitmap(bitmap: Bitmap): String? = suspendCancellableCoroutine { continuation ->
+    internal suspend fun recognizeBitmap(bitmap: Bitmap): String? = suspendCancellableCoroutine { continuation ->
         val recognizer = runCatching { TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build()) }
             .getOrElse {
                 bitmap.recycle()

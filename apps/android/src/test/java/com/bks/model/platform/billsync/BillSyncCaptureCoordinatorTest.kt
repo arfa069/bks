@@ -53,6 +53,175 @@ class BillSyncCaptureCoordinatorTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
     @Test
+    fun emptyLitePaymentUsesLocalOcrAndNotifiesInsertedListenerOnce() = runTest {
+        val pipeline = com.bks.model.domain.billsync.BillSyncPipeline()
+        val processor = FakeCaptureProcessor(realRecognition = { text, source -> pipeline.sync(text, CAPTURE_TIME, source) })
+        val page = root("", packageName = WECHAT_PACKAGE_NAME)
+        val diagnostics = InMemoryDiagnosticRecorder()
+        val coordinator = coordinator(processor, MutableStateFlow(true), diagnostics, { listOf(page) })
+        var screenshotCalls = 0
+        var notifications = 0
+        coordinator.setScreenshotRecognizer({ _, current ->
+            assertTrue(current())
+            screenshotCalls++
+            "0支付成功\n测试商户\n2.99\n返回商家"
+        }, { true })
+        coordinator.setInsertedListener { entries ->
+            assertEquals(299L, entries.single().amountMinor)
+            notifications++
+        }
+        try {
+            coordinator.start()
+            coordinator.onServiceConnected()
+            runCurrent()
+            coordinator.onAccessibilityEvent(event(packageName = WECHAT_PACKAGE_NAME,
+                eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
+                className = "com.tencent.mm.plugin.lite.ui.WxaLiteAppPayTransparentLiteUI"
+            })
+            runCurrent()
+            assertEquals(1, screenshotCalls)
+            assertEquals(1, processor.persistAttempts)
+            assertEquals(1, notifications)
+            runSettledCapture()
+            assertEquals(1, screenshotCalls)
+            assertEquals(1, notifications)
+            val captured = captureEvents(diagnostics).first { it.metadata.outcome == "inserted" }
+            assertEquals("local_ocr", captured.metadata.attributes["captureMethod"])
+            assertEquals("", captured.sensitivePayload.fields[DiagnosticSensitiveField.PageText])
+        } finally {
+            coordinator.stop()
+        }
+    }
+
+    @Test
+    fun disabledDuringOcrDiscardsResultEvenIfEnabledAgainBeforeCompletion() = runTest {
+        val enabled = MutableStateFlow(true)
+        val page = root("", packageName = WECHAT_PACKAGE_NAME)
+        val processor = FakeCaptureProcessor()
+        val coordinator = coordinator(processor, enabled, rootsProvider = { listOf(page) })
+        val result = CompletableDeferred<String?>()
+        coordinator.setScreenshotRecognizer({ _, _ -> result.await() }, { true })
+        try {
+            coordinator.start()
+            coordinator.onServiceConnected()
+            runCurrent()
+            coordinator.onAccessibilityEvent(event(packageName = WECHAT_PACKAGE_NAME,
+                eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
+                className = "com.tencent.mm.plugin.lite.ui.WxaLiteAppPayTransparentLiteUI"
+            })
+            runCurrent()
+            enabled.value = false
+            runCurrent()
+            enabled.value = true
+            runCurrent()
+            result.complete("支付成功\n测试商户\n￥2.99\n返回商家")
+            runSettledCapture()
+            assertEquals(0, processor.persistAttempts)
+        } finally {
+            coordinator.stop()
+        }
+    }
+
+    @Test
+    fun changedPageOrLockedScreenDiscardsInFlightOcr() = runTest {
+        for (change in listOf("navigation", "locked", "readable", "disconnected")) {
+            var page = root("", packageName = WECHAT_PACKAGE_NAME)
+            var screenReady = true
+            val pipeline = com.bks.model.domain.billsync.BillSyncPipeline()
+            val processor = FakeCaptureProcessor(realRecognition = { text, source -> pipeline.sync(text, CAPTURE_TIME, source) })
+            val coordinator = coordinator(processor, MutableStateFlow(true), rootsProvider = { listOf(page) })
+            val result = CompletableDeferred<String?>()
+            var calls = 0
+            coordinator.setScreenshotRecognizer({ _, _ -> calls++; result.await() }, { screenReady })
+            try {
+                coordinator.start()
+                coordinator.onServiceConnected()
+                runCurrent()
+                coordinator.onAccessibilityEvent(event(packageName = WECHAT_PACKAGE_NAME,
+                    eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
+                    className = "com.tencent.mm.plugin.lite.ui.WxaLiteAppPayTransparentLiteUI"
+                })
+                runCurrent()
+                assertEquals(1, calls)
+                when (change) {
+                    "navigation" -> page = root("", packageName = "com.example.other")
+                    "locked" -> screenReady = false
+                    "readable" -> page.text = "加载中"
+                    "disconnected" -> coordinator.onUnbind()
+                }
+                result.complete("支付成功\n测试商户\n￥2.99\n返回商家")
+                runSettledCapture()
+                assertEquals(change, 0, processor.persistAttempts)
+            } finally {
+                coordinator.stop()
+            }
+        }
+    }
+
+    @Test
+    fun compactWechatResultPersistsOnLeadingCaptureAfterChildWindowEventsOnlyOnce() = runTest {
+        val pipeline = com.bks.model.domain.billsync.BillSyncPipeline()
+        val processor = FakeCaptureProcessor(realRecognition = { text, source -> pipeline.sync(text, CAPTURE_TIME, source) })
+        val paymentRoot = root("支付成功\n美团\n¥\n3.99\n摇一摇，有优惠\n返回商家", packageName = WECHAT_PACKAGE_NAME)
+        val diagnostics = InMemoryDiagnosticRecorder()
+        val coordinator = coordinator(processor, MutableStateFlow(true), diagnostics, { listOf(paymentRoot) })
+        fun sendWindow(className: String) = coordinator.onAccessibilityEvent(
+            event(packageName = WECHAT_PACKAGE_NAME, eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+                .apply { this.className = className }
+        )
+        try {
+            coordinator.start()
+            coordinator.onServiceConnected()
+            runCurrent()
+            sendWindow("com.tencent.mm.plugin.wallet_core.ui.WalletOrderInfoNewUI")
+            sendWindow("android.widget.FrameLayout")
+            sendWindow("android.widget.TextView")
+            runCurrent() // No settle interval, later payment event or bill-detail visit is needed.
+            assertEquals(1, processor.persistAttempts)
+            val entry = processor.persistedResults.single().createdEntries.single()
+            assertEquals("美团", entry.merchantTitle)
+            assertEquals(399L, entry.amountMinor)
+            assertEquals(PaymentSource.WECHAT, entry.source)
+            assertEquals("leading", captureEvents(diagnostics).last().metadata.attributes["trigger"])
+            runSettledCapture()
+            sendWindow("android.view.View")
+            runSettledCapture()
+            assertEquals(1, processor.persistAttempts)
+        } finally {
+            coordinator.stop()
+        }
+    }
+
+    @Test
+    fun litePaymentResultSurvivesBackgroundWindowEventBeforeFirstCapture() = runTest {
+        val pipeline = com.bks.model.domain.billsync.BillSyncPipeline()
+        val processor = FakeCaptureProcessor(realRecognition = { text, source -> pipeline.sync(text, CAPTURE_TIME, source) })
+        val paymentRoot = root("支付成功\n测试商户\n￥2.99\n返回商家", packageName = WECHAT_PACKAGE_NAME)
+        val coordinator = coordinator(processor, MutableStateFlow(true), rootsProvider = { listOf(paymentRoot) })
+        try {
+            coordinator.start()
+            coordinator.onServiceConnected()
+            runCurrent()
+            coordinator.onAccessibilityEvent(event(packageName = WECHAT_PACKAGE_NAME,
+                eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
+                className = "com.tencent.mm.plugin.lite.ui.WxaLiteAppPayTransparentLiteUI"
+            })
+            coordinator.onAccessibilityEvent(event(windowId = SECOND_WINDOW_ID, packageName = WECHAT_PACKAGE_NAME,
+                eventType = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED).apply {
+                className = "com.tencent.mm.plugin.webview.ui.tools.MMWebViewUI"
+            })
+            runCurrent()
+            assertEquals(1, processor.persistAttempts)
+            assertEquals(299L, processor.persistedResults.single().createdEntries.single().amountMinor)
+            assertEquals("测试商户", processor.persistedResults.single().createdEntries.single().merchantTitle)
+            runSettledCapture()
+            assertEquals(1, processor.persistAttempts)
+        } finally {
+            coordinator.stop()
+        }
+    }
+
+    @Test
     fun wechatChatDoesNotPersistButVerifiedPaymentWindowDoesAndReconnectClearsAdmission() = runTest {
         val parser = com.bks.model.domain.billsync.BillPageParser()
         val processor = FakeCaptureProcessor(recognized = {
@@ -838,7 +1007,8 @@ class BillSyncCaptureCoordinatorTest {
     private class FakeCaptureProcessor(
         private val recognized: (String) -> Boolean = { true },
         var persistFailure: Throwable? = null,
-        var persistBlock: (suspend () -> Unit)? = null
+        var persistBlock: (suspend () -> Unit)? = null,
+        private val realRecognition: ((String, PaymentSource) -> BillSyncResult)? = null
     ) {
         val recognizedPageTexts = mutableListOf<String>()
         val recognizedPaymentSources = mutableListOf<PaymentSource>()
@@ -849,7 +1019,8 @@ class BillSyncCaptureCoordinatorTest {
         fun recognize(pageText: String, paymentSource: PaymentSource): BillSyncResult {
             recognizedPageTexts += pageText
             recognizedPaymentSources += paymentSource
-            return BillSyncResult(recognized = recognized(pageText), createdEntries = emptyList())
+            return realRecognition?.invoke(pageText, paymentSource)
+                ?: BillSyncResult(recognized = recognized(pageText), createdEntries = emptyList())
         }
 
         suspend fun persist(result: BillSyncResult): BillSyncResult {
@@ -861,7 +1032,7 @@ class BillSyncCaptureCoordinatorTest {
                 throw error
             }
             persistFailure?.let { throw it }
-            val persisted = result.copy(insertedCount = 1)
+            val persisted = result.copy(insertedCount = 1, insertedEntries = result.createdEntries)
             persistedResults += persisted
             return persisted
         }
