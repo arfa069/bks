@@ -19,6 +19,9 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.isOn
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -537,13 +540,16 @@ class MainActivityTest {
                 .performScrollTo()
                 .performClick()
 
-            composeRule.onNodeWithTag("automatic-bookkeeping-toggle")
+            val toggle = hasTestTag("automatic-bookkeeping-toggle")
+            composeRule.onNode(toggle)
                 .assertIsOff()
                 .performClick()
+            // A separate Room read can see the commit before the UI collector acknowledges it.
             composeRule.waitUntil(timeoutMillis = 5_000) {
-                runBlocking { repository.userPreferences.first().automaticBookkeepingEnabled }
+                composeRule.onAllNodes(toggle and isOn() and isEnabled()).fetchSemanticsNodes().size == 1
             }
-            composeRule.onNodeWithTag("automatic-bookkeeping-toggle")
+            assertTrue(runBlocking { repository.userPreferences.first().automaticBookkeepingEnabled })
+            composeRule.onNode(toggle)
                 .assertIsOn()
                 .assertIsEnabled()
         } finally {

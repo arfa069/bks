@@ -206,7 +206,7 @@ class AccountCloudSettingsCoordinatorTest {
 
         assertEquals(listOf("token-a" to "funding-pending"), gateway.defaultWrites)
         assertEquals("funding-pending", ledgerRepository.getDefaultFundingAccountSyncId())
-        assertFalse(preferencesRepository.getCachedDefaultFundingAccount("account-a")!!.pendingUpload)
+        awaitDefaultUpload("account-a", "funding-pending")
         assertEquals("token-a", coordinator.state.value.loadedToken)
     }
 
@@ -325,7 +325,7 @@ class AccountCloudSettingsCoordinatorTest {
         sessionState.value = verifiedState("verified-2", "account-a")
         coordinator.state.first { it.loadedToken == "verified-2" }
         assertEquals(funding.syncId, gateway.defaultWrites.last().second)
-        assertFalse(preferencesRepository.getCachedDefaultFundingAccount("account-a")!!.pendingUpload)
+        awaitDefaultUpload("account-a", funding.syncId)
     }
 
     @Test
@@ -357,6 +357,16 @@ class AccountCloudSettingsCoordinatorTest {
 
         assertEquals(null, preferencesRepository.getCachedDefaultFundingAccount("account-b"))
         assertTrue(gateway.defaultWrites.none { it.first == "token-b" && it.second == funding.syncId })
+    }
+
+    private suspend fun awaitDefaultUpload(accountKey: String, expectedSyncId: String?) {
+        // loadedToken signals AI settings publication, before the default account cache is updated.
+        database.invalidationTracker.createFlow("default_funding_account_cache").first {
+            preferencesRepository.getCachedDefaultFundingAccount(accountKey)?.pendingUpload == false
+        }
+        val cached = requireNotNull(preferencesRepository.getCachedDefaultFundingAccount(accountKey))
+        assertEquals(expectedSyncId, cached.syncId)
+        assertFalse(cached.pendingUpload)
     }
 
     private fun kotlinx.coroutines.test.TestScope.coordinator() = AccountCloudSettingsCoordinator(
