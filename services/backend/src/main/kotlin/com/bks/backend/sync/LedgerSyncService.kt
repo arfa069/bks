@@ -49,19 +49,7 @@ class LedgerSyncService(
                 }
             }
             val page = store.snapshotAt(accountId, offset, limit + 1, snapshotCursor)
-            var visible = page.records.take(limit)
-            while (com.bks.api.LedgerSyncJsonContracts.encodeSnapshotResponse(
-                    LedgerSyncSnapshotResponseContract(visible, (offset + visible.size).takeIf { page.records.size > visible.size }, page.cursor)
-                ).toByteArray(Charsets.UTF_8).size > com.bks.api.LEDGER_SYNC_MAX_RESPONSE_BYTES) {
-                visible = visible.dropLast(1)
-            }
-            LedgerSyncServiceResult.Success(
-                LedgerSyncSnapshotResponseContract(
-                    records = visible,
-                    nextOffset = (offset + visible.size).takeIf { page.records.size > visible.size },
-                    currentCursor = page.cursor
-                )
-            )
+            LedgerSyncServiceResult.Success(boundedSnapshotResponse(page, offset, limit))
         }
     }
 

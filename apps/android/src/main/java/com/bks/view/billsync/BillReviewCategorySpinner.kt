@@ -2,6 +2,7 @@ package com.bks.view.billsync
 
 import android.content.Context
 import android.graphics.Rect
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -10,11 +11,12 @@ import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.ListView
 import android.widget.PopupWindow
-import android.widget.Spinner
+import androidx.appcompat.widget.AppCompatSpinner
+import com.bks.R
 
 /** Keeps the category list above its field instead of using Spinner's automatic placement. */
-// Dialog mode avoids the framework's drag-to-open dropdown; performClick owns all menu presentation.
-internal class BillReviewCategorySpinner(context: Context) : Spinner(context, MODE_DIALOG) {
+internal class BillReviewCategorySpinner(context: Context) :
+    AppCompatSpinner(ContextThemeWrapper(context, R.style.Theme_Bks_ReviewCategory)) {
     internal var categoryPopup: PopupWindow? = null
         private set
 

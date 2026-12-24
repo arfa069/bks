@@ -3,4 +3,13 @@
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:navigationBarColor">@android:color/white</item>
     </style>
+
+    <style name="Theme.Bks.ReviewCategory" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="spinnerStyle">@style/Widget.Bks.ReviewCategory</item>
+    </style>
+
+    <!-- Keep the framework's drag-to-open dropdown disabled beneath the custom popup. -->
+    <style name="Widget.Bks.ReviewCategory" parent="@android:style/Widget.Material.Light.Spinner">
+        <item name="android:spinnerMode">dialog</item>
+    </style>
 </resources>

@@ -17,6 +17,7 @@ import com.bks.model.domain.sync.LedgerSyncPayload
 import com.bks.model.domain.sync.LedgerSyncRecord
 import com.bks.model.domain.sync.LedgerSyncConflict
 import com.bks.model.domain.sync.LedgerSyncConflictChoice
+import com.bks.model.data.local.database.AccountSyncMetadataEntity
 import com.bks.model.data.local.database.BksDatabase
 import com.bks.model.data.local.database.CategoryEntity
 import com.bks.model.data.local.database.FundingAccountEntity
@@ -92,6 +93,26 @@ class LedgerSyncOutboxTest {
             mutations.map { it.entityType }.toSet()
         )
         assertTrue(mutations.all { it.baseVersion == 0L })
+    }
+
+    @Test
+    fun repeatedReconciliationKeepsPendingMutationsAndOnlyDeletesMissingUnblockedRows() = runBlocking {
+        store.enable("profile-a")
+        database.ledgerBookDao().insert(localBook())
+        val dao = database.ledgerSyncDao()
+        val missing = AccountSyncMetadataEntity("LEDGER_BOOK", "missing", 5, null, false)
+        dao.upsertMetadata(missing)
+        dao.upsertMetadata(missing.copy(entityId = "blocked", blockedByConflict = true))
+        dao.upsertMetadata(missing.copy(entityId = "deleted", deleted = true))
+        dao.upsertMetadata(missing.copy(entityType = "CATEGORY", entityId = localBook().id))
+        store.reconcile()
+        val first = store.listMutations(100)
+        assertEquals(3, first.size)
+        assertEquals(setOf("missing", localBook().id), first.filter { it.deleted }.map { it.entityId }.toSet())
+        assertEquals(5L, first.single { it.entityId == "missing" }.baseVersion)
+        assertEquals(LedgerSyncEntityType.LEDGER_BOOK, first.single { !it.deleted }.entityType)
+        store.reconcile()
+        assertEquals(first, store.listMutations(100))
     }
 
     @Test

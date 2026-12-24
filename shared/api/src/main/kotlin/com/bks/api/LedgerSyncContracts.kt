@@ -354,6 +354,12 @@ object LedgerSyncJsonContracts {
     fun parsePayload(type: LedgerSyncEntityTypeContract, body: String): LedgerSyncPayloadContract =
         parsePayload(type, root(body))
 
+    fun recordByteSize(record: LedgerSyncRecordContract): Int =
+        recordJson(record).toString().toByteArray(Charsets.UTF_8).size
+
+    fun conflictByteSize(conflict: LedgerSyncConflictContract): Int =
+        conflictJson(conflict).toString().toByteArray(Charsets.UTF_8).size
+
     private fun recordsJson(records: List<LedgerSyncRecordContract>): JsonArray =
         buildJsonArray { records.forEach { add(recordJson(it)) } }
 

@@ -39,7 +39,23 @@ internal class LedgerSyncSnapshotOperations(
     private val idGenerator: () -> String
 ) {
     suspend fun applyPushResults(results: List<LedgerSyncMutationResultContract>) {
-        results.forEach { result -> applyPushResult(database, recordApplier, result) }
+        // A plain entry acknowledgement cannot remap parent identities. Defer the
+        // full check until the last batch, but never defer an edit made in flight.
+        var needsReconciliation = false
+        for (result in results) {
+            val sent = applyPushResult(database, recordApplier, result)
+            val plainEntry = sent?.entityType == LedgerSyncEntityTypeContract.LEDGER_ENTRY.name &&
+                !sent.hasNewerLocalChange && !sent.deleted
+            val remapped = result.canonicalEntityId != null && result.canonicalEntityId != sent?.entityId
+            if (!plainEntry || !result.accepted || remapped) {
+                needsReconciliation = true
+            }
+        }
+        val dao = database.ledgerSyncDao()
+        if ((needsReconciliation || !dao.hasUploadableMutation()) && dao.getState()?.enabled == true) {
+            recordApplier.ensureFundingSyncIds()
+            reconcileOutbox()
+        }
     }
 
     suspend fun applyRemote(
@@ -72,14 +88,13 @@ internal class LedgerSyncSnapshotOperations(
             ?: previous?.hasNewerLocalChange
             ?: false
         val localPayload = if (hasNewerLocalChange) {
-            currentPayloads().firstOrNull {
-                it.first == conflict.entityType && it.second == conflict.entityId
-            }?.third
+            database.currentPayload(conflict.entityType, conflict.entityId)
         } else null
-        val updated = conflict.toEntity().copy(
+        val entity = conflict.toEntity()
+        val updated = entity.copy(
             hasNewerLocalChange = hasNewerLocalChange,
             candidateDeleted = if (hasNewerLocalChange) localPayload == null else conflict.candidateDeleted,
-            candidatePayload = if (hasNewerLocalChange) localPayload else conflict.toEntity().candidatePayload
+            candidatePayload = if (hasNewerLocalChange) localPayload else entity.candidatePayload
         )
         database.ledgerSyncDao().upsertConflict(updated)
         pending?.let { database.ledgerSyncDao().deleteOutbox(it.mutationId) }
@@ -89,9 +104,7 @@ internal class LedgerSyncSnapshotOperations(
                 conflict.entityType.name,
                 conflict.entityId,
                 conflict.canonicalVersion,
-                conflict.canonicalPayload?.let {
-                    LedgerSyncJsonContracts.encodePayload(conflict.entityType, it)
-                },
+                entity.canonicalPayload,
                 conflict.canonicalDeleted
             )).copy(blockedByConflict = true)
         )
@@ -128,22 +141,19 @@ internal class LedgerSyncSnapshotOperations(
     suspend fun mergeSnapshot(records: List<LedgerSyncRecordContract>) {
         recordApplier.ensureFundingSyncIds()
         canonicalizeBusinessKeys(database, recordApplier, records)
-        val local = currentPayloads().associateBy { it.first to it.second }
+        val local = hashMapOf<Pair<LedgerSyncEntityTypeContract, String>, LedgerSyncPayloadContract>()
+        forEachCurrentPayload { payload -> local[payload.entityType() to payload.entityId()] = payload }
         records.latestByEntity().sortedWith(remoteApplyComparator).forEach { record ->
             val key = record.entityType to record.entityId
-            val localPayload = local[key]?.third
-            val localContract = localPayload?.let {
-                LedgerSyncJsonContracts.parsePayload(record.entityType, it)
-            }
-            val remotePayload = record.payload?.let {
-                LedgerSyncJsonContracts.encodePayload(record.entityType, it)
-            }
-            database.ledgerSyncDao().upsertMetadata(record.toMetadata())
-            if (localPayload == null) {
+            val localContract = local.remove(key)
+            val localPayload = localContract?.let { LedgerSyncJsonContracts.encodePayload(record.entityType, it) }
+            val metadata = record.toMetadata()
+            database.ledgerSyncDao().upsertMetadata(metadata)
+            if (localContract == null) {
                 recordApplier.apply(record)
-            } else if (localPayload != remotePayload || record.deleted) {
+            } else if (localPayload != metadata.syncedPayload || record.deleted) {
                 recordApplier.apply(record)
-                if (localContract?.isPristineGeneratedDefault() != true) {
+                if (!localContract.isPristineGeneratedDefault()) {
                     enqueue(record.entityType, record.entityId, baseVersion = 0, deleted = false, payload = localPayload)
                 }
             }
@@ -159,14 +169,14 @@ internal class LedgerSyncSnapshotOperations(
         val conflict = database.ledgerSyncDao().getConflict(conflictId)
         val localPayload = if (choice == LedgerSyncConflictChoice.CANDIDATE &&
             conflict?.hasNewerLocalChange == true) {
-            currentPayloads().firstOrNull { it.first == record.entityType && it.second == record.entityId }?.third
+            database.currentPayload(record.entityType, record.entityId)
         } else null
-        val resolvedPayload = record.payload?.let { LedgerSyncJsonContracts.encodePayload(record.entityType, it) }
+        val metadata = record.toMetadata()
         val retainLocal = choice == LedgerSyncConflictChoice.CANDIDATE &&
             conflict?.hasNewerLocalChange == true &&
-            (localPayload != resolvedPayload || record.deleted)
+            (localPayload != metadata.syncedPayload || record.deleted)
         if (!retainLocal) recordApplier.apply(record)
-        database.ledgerSyncDao().upsertMetadata(record.toMetadata())
+        database.ledgerSyncDao().upsertMetadata(metadata)
         database.ledgerSyncDao().deleteConflict(conflictId)
         if (retainLocal) {
             enqueue(
@@ -177,49 +187,43 @@ internal class LedgerSyncSnapshotOperations(
     }
 
     suspend fun reconcileOutbox() {
-        val current = currentPayloads()
-        val currentKeys = current.mapTo(mutableSetOf()) { it.first.name to it.second }
-        current.forEach { (type, id, payload) ->
-            val metadata = database.ledgerSyncDao().getMetadata(type.name, id)
-            if (
-                metadata?.blockedByConflict != true &&
-                metadata?.syncedPayload != payload &&
-                database.ledgerSyncDao().findOutbox(type.name, id) == null
-            ) {
+        val dao = database.ledgerSyncDao()
+        val unmatched = dao.getAllMetadata().associateByTo(linkedMapOf()) { it.entityType to it.entityId }
+        val pending = dao.outboxKeys().mapTo(hashSetOf()) { it.entityType to it.entityId }
+        forEachCurrentPayload { current ->
+            val type = current.entityType()
+            val id = current.entityId()
+            val key = type.name to id
+            val metadata = unmatched.remove(key)
+            if (metadata?.blockedByConflict == true || key in pending) return@forEachCurrentPayload
+            val payload = LedgerSyncJsonContracts.encodePayload(type, current)
+            if (metadata?.syncedPayload != payload) {
                 enqueue(type, id, metadata?.serverVersion ?: 0, deleted = false, payload = payload)
             }
         }
-        database.ledgerSyncDao().getAllMetadata()
-            .filter { !it.deleted && !it.blockedByConflict && (it.entityType to it.entityId) !in currentKeys }
-            .forEach { metadata ->
-                if (database.ledgerSyncDao().findOutbox(metadata.entityType, metadata.entityId) == null) {
-                    enqueue(
-                        LedgerSyncEntityTypeContract.valueOf(metadata.entityType),
-                        metadata.entityId,
-                        metadata.serverVersion,
-                        deleted = true,
-                        payload = null
-                    )
-                }
+        unmatched.forEach { (key, metadata) ->
+            if (!metadata.deleted && !metadata.blockedByConflict && key !in pending) {
+                enqueue(
+                    LedgerSyncEntityTypeContract.valueOf(metadata.entityType),
+                    metadata.entityId,
+                    metadata.serverVersion,
+                    deleted = true,
+                    payload = null
+                )
             }
+        }
     }
 
-    private suspend fun currentPayloads(): List<Triple<LedgerSyncEntityTypeContract, String, String>> {
+    private suspend fun forEachCurrentPayload(consume: suspend (LedgerSyncPayloadContract) -> Unit) {
         val funding = database.fundingAccountDao().getAllFundingAccounts()
         val fundingById = funding.associateBy { it.id }
-        return buildList {
-            val addPayload: (LedgerSyncPayloadContract) -> Unit = { payload ->
-                val type = payload.entityType()
-                add(Triple(type, payload.entityId(), LedgerSyncJsonContracts.encodePayload(type, payload)))
-            }
-            database.categoryDao().getAllCategories().forEach { entity -> addPayload(entity.toPayload()) }
-            funding.forEach { entity -> addPayload(entity.toPayload()) }
-            database.ledgerBookDao().getAll().forEach { entity -> addPayload(entity.toPayload()) }
-            database.ledgerEntryDao().listAllLedgerEntries().forEach { entity ->
-                addPayload(entity.toPayload(fundingById[entity.fundingAccountId]?.syncId))
-            }
-            database.categorizationRuleDao().listRules().forEach { entity -> addPayload(entity.toPayload()) }
+        database.categoryDao().getAllCategories().forEach { consume(it.toPayload()) }
+        funding.forEach { consume(it.toPayload()) }
+        database.ledgerBookDao().getAll().forEach { consume(it.toPayload()) }
+        database.ledgerEntryDao().listAllLedgerEntries().forEach { entry ->
+            consume(entry.toPayload(fundingById[entry.fundingAccountId]?.syncId))
         }
+        database.categorizationRuleDao().listRules().forEach { consume(it.toPayload()) }
     }
 
     private suspend fun enqueue(
@@ -272,6 +276,20 @@ internal class LedgerSyncSnapshotOperations(
 
 }
 
+private suspend fun BksDatabase.currentPayload(type: LedgerSyncEntityTypeContract, id: String): String? {
+    val payload = when (type) {
+        LedgerSyncEntityTypeContract.CATEGORY -> categoryDao().getCategory(id)?.toPayload()
+        LedgerSyncEntityTypeContract.FUNDING_ACCOUNT -> fundingAccountDao().findBySyncId(id)?.toPayload()
+        LedgerSyncEntityTypeContract.LEDGER_BOOK -> ledgerBookDao().getById(id)?.toPayload()
+        LedgerSyncEntityTypeContract.LEDGER_ENTRY -> ledgerEntryDao().getById(id)?.let { entry ->
+            val syncId = entry.fundingAccountId?.let { fundingAccountDao().getById(it)?.syncId }
+            entry.toPayload(syncId)
+        }
+        LedgerSyncEntityTypeContract.CATEGORIZATION_RULE -> categorizationRuleDao().getById(id)?.toPayload()
+    }
+    return payload?.let { LedgerSyncJsonContracts.encodePayload(type, it) }
+}
+
 private suspend fun hasNewerLocalChange(
     database: BksDatabase,
     conflict: LedgerSyncConflictContract
@@ -313,8 +331,8 @@ private suspend fun applyPushResult(
     database: BksDatabase,
     recordApplier: LedgerSyncRecordApplier,
     result: LedgerSyncMutationResultContract
-) {
-    val outbox = database.ledgerSyncDao().getOutbox(result.mutationId) ?: return
+): AccountSyncOutboxEntity? {
+    val outbox = database.ledgerSyncDao().getOutbox(result.mutationId) ?: return null
     val canonicalId = result.canonicalEntityId ?: outbox.entityId
     val canonicalPayload = remapCanonicalPayload(database, recordApplier, outbox, canonicalId)
     if (result.accepted) {
@@ -358,6 +376,7 @@ private suspend fun applyPushResult(
         database.ledgerSyncDao().deleteMetadata(outbox.entityType, outbox.entityId)
     }
     if (result.accepted) database.ledgerSyncDao().deleteOutbox(result.mutationId)
+    return outbox
 }
 
 private suspend fun remapCanonicalPayload(

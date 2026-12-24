@@ -82,7 +82,7 @@ internal fun LedgerList(
     var kindFilter by rememberSaveable { mutableStateOf("") }
 
     val availableMonthKeys = remember(entries) {
-        entries.map { it.monthKey }.distinct().sorted()
+        entries.mapTo(hashSetOf()) { it.monthKey }.sorted()
     }
     var monthKey by rememberSaveable { mutableStateOf(latestMonthKey(entries)) }
     LaunchedEffect(availableMonthKeys) {
@@ -91,23 +91,22 @@ internal fun LedgerList(
         }
     }
     val monthIndex = availableMonthKeys.indexOf(monthKey)
-    val summary = remember(entries, monthKey) { monthlySummary(entries, monthKey) }
-    val hasCurrentMonthEntries = remember(entries, monthKey) {
-        entries.any { it.monthKey == monthKey }
-    }
+    val monthEntries = remember(entries, monthKey) { entries.filter { it.monthKey == monthKey } }
+    val summary = remember(monthEntries, monthKey) { monthlySummary(monthEntries, monthKey) }
+    val hasCurrentMonthEntries = monthEntries.isNotEmpty()
     val hasActiveFilters = searchText.isNotBlank() ||
         sourceFilter.isNotBlank() ||
         categoryFilter.isNotBlank() ||
         kindFilter.isNotBlank()
     val filteredEntries = remember(
-        entries,
+        monthEntries,
         monthKey,
         searchText,
         sourceFilter,
         categoryFilter,
         kindFilter
     ) {
-        entries.filterLedgerEntries(
+        monthEntries.filterLedgerEntries(
             monthKey = monthKey,
             searchText = searchText,
             sourceFilter = sourceFilter,
@@ -208,8 +207,8 @@ internal fun List<LedgerEntryUiModel>.filterLedgerEntries(
     return asSequence()
         .filter { it.monthKey == monthKey }
         .filter {
-            val searchableText = "${it.title} ${it.note.orEmpty()} ${it.category}"
-            searchQuery.isBlank() || searchableText.contains(searchQuery, ignoreCase = true)
+            searchQuery.isEmpty() ||
+                "${it.title} ${it.note.orEmpty()} ${it.category}".contains(searchQuery, ignoreCase = true)
         }
         .filter { sourceQuery.isBlank() || it.sourceLabel.contains(sourceQuery) }
         .filter { categoryQuery.isBlank() || it.category.contains(categoryQuery) }

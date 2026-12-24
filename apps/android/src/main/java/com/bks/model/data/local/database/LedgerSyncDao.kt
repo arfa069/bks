@@ -8,8 +8,21 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
+data class SyncOutboxKey(val entityType: String, val entityId: String)
+
 @Dao
 interface LedgerSyncDao {
+    @Query(
+        """
+        SELECT (SELECT COUNT(*) FROM categories)
+             + (SELECT COUNT(*) FROM funding_accounts)
+             + (SELECT COUNT(*) FROM ledger_books)
+             + (SELECT COUNT(*) FROM ledger_entries)
+             + (SELECT COUNT(*) FROM categorization_rules)
+        """
+    )
+    suspend fun formalRecordCount(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertState(state: AccountSyncStateEntity)
 
@@ -40,6 +53,9 @@ interface LedgerSyncDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertOutbox(item: AccountSyncOutboxEntity)
 
+    @Query("SELECT entity_type AS entityType, entity_id AS entityId FROM account_sync_outbox")
+    suspend fun outboxKeys(): List<SyncOutboxKey>
+
     @Query("SELECT * FROM account_sync_outbox WHERE entity_type = :entityType AND entity_id = :entityId LIMIT 1")
     suspend fun findOutbox(entityType: String, entityId: String): AccountSyncOutboxEntity?
 
@@ -50,6 +66,17 @@ interface LedgerSyncDao {
         ORDER BY o.created_at_millis, o.mutation_id LIMIT :limit
     """)
     suspend fun listOutbox(limit: Int): List<AccountSyncOutboxEntity>
+
+    @Query(
+        """
+        SELECT EXISTS(
+            SELECT 1 FROM account_sync_outbox o
+            LEFT JOIN account_sync_metadata m ON m.entity_type = o.entity_type AND m.entity_id = o.entity_id
+            WHERE COALESCE(m.blocked_by_conflict, 0) = 0
+        )
+        """
+    )
+    suspend fun hasUploadableMutation(): Boolean
 
     @Query("SELECT * FROM account_sync_outbox WHERE mutation_id = :mutationId")
     suspend fun getOutbox(mutationId: String): AccountSyncOutboxEntity?

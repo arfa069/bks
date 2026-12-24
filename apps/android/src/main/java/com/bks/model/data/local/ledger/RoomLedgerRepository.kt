@@ -18,6 +18,8 @@ import com.bks.model.domain.ledger.PaymentSource
 import java.util.UUID
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 
@@ -64,23 +66,29 @@ class RoomLedgerRepository private constructor(
         fundingAccountStore = fundingAccountStore
     )
 
-    override val snapshot = ledgerBookStore.activeLedgerBook.flatMapLatest { activeLedgerBook ->
+    override val snapshot = ledgerBookStore.activeLedgerBook.distinctUntilChanged().flatMapLatest { activeLedgerBook ->
         combine(
             database.ledgerBookDao().observeEntryCounts(),
-            activeLedgerBook?.let { ledgerEntryStore.ledgerEntries(it.id) } ?: flowOf(emptyList()),
-            activeLedgerBook?.let { ledgerEntryStore.deletedLedgerEntries(it.id) } ?: flowOf(emptyList()),
+            activeLedgerBook?.let { book ->
+                ledgerEntryStore.ledgerEntries(book.id).map { rows -> rows.map { it.toDomain() } }
+            } ?: flowOf(emptyList()),
+            activeLedgerBook?.let { book ->
+                ledgerEntryStore.deletedLedgerEntries(book.id).map { rows -> rows.map { it.toDomain() } }
+            } ?: flowOf(emptyList()),
             database.categoryDao().observeCategories(),
             fundingAccountStore.fundingAccounts
         ) { ledgerBooks, ledgerEntries, deletedLedgerEntries, categories, fundingAccounts ->
             LedgerSnapshot(
                 ledgerBooks = ledgerBooks.map { it.toDomain() },
                 activeLedgerBook = activeLedgerBook?.toDomain(),
-                ledgerEntries = ledgerEntries.map { it.toDomain() },
-                deletedLedgerEntries = deletedLedgerEntries.map { it.toDomain() },
+                ledgerEntries = ledgerEntries,
+                deletedLedgerEntries = deletedLedgerEntries,
                 categories = categories.map { it.toDomain() },
                 fundingAccounts = fundingAccounts.map { it.toDomain() }
             )
-        }.combine(database.localSettingsDao().observeById()) { ledgerSnapshot, settings ->
+        }.combine(database.invalidationTracker.createFlow("local_settings")) { ledgerSnapshot, _ ->
+            // A newer entry query can finish before the settings notification is delivered.
+            val settings = database.localSettingsDao().getById()
             ledgerSnapshot.copy(defaultFundingAccountSyncId = settings?.defaultFundingAccountSyncId)
         }
     }
@@ -90,16 +98,26 @@ class RoomLedgerRepository private constructor(
     override suspend fun seedSystemCategories() {
         val defaults = DefaultCategories.systemDefaults(clock()).map(Category::toEntity)
         database.withTransaction {
-            val recorder = LocalSyncMutationRecorder(database, clock, idGenerator)
-            database.categoryDao().insertIgnore(defaults)
+            val dao = database.categoryDao()
+            val existing = dao.getAllCategories().associateBy { it.id }
+            val missing = defaults.filterNot { it.id in existing }
+            if (missing.isNotEmpty()) dao.insertIgnore(missing)
             defaults.forEach { category ->
-                database.categoryDao().updateSystemCategory(
+                val current = existing[category.id] ?: return@forEach
+                if (!current.isSystem || current == category.copy(createdAtEpochMillis = current.createdAtEpochMillis)) {
+                    return@forEach
+                }
+                dao.updateSystemCategory(
                     id = category.id,
                     name = category.name,
                     kind = category.kind,
                     sortOrder = category.sortOrder
                 )
-                database.categoryDao().getCategory(category.id)?.let { recorder.record(it) }
+            }
+            if (database.ledgerSyncDao().getState()?.enabled == true) {
+                val recorder = LocalSyncMutationRecorder(database, clock, idGenerator)
+                val stored = dao.getAllCategories().associateBy { it.id }
+                defaults.forEach { category -> stored[category.id]?.let { recorder.record(it) } }
             }
         }
     }

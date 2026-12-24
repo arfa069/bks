@@ -171,7 +171,6 @@ class LedgerSyncCoordinator(
                 }
                 is LedgerSyncRemoteResult.Success -> {
                     localStore.applyPushResults(pushed.value.results)
-                    localStore.reconcile()
                 }
             }
         }

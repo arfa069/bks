@@ -475,6 +475,34 @@ class LedgerSyncRemoteMergeTest {
     }
 
     @Test
+    fun entryBatchReconcilesNewerEditsImmediatelyAndChecksForMissingChangesAtDrain() = runBlocking {
+        database.ledgerBookDao().insert(localBook())
+        store.enable("profile-a")
+        store.applyRemote(listOf(remoteBook(1, localBook().name)), emptyList())
+        val entries = (1..3).map { localEntry("entry-$it") }
+        database.ledgerEntryDao().upsertAll(entries)
+        assertEquals(4, store.formalRecordCount())
+        store.reconcile()
+        val sent = store.listMutations(10).associateBy { it.entityId }
+        suspend fun accept(id: String, revision: Long) {
+            val result = LedgerSyncMutationResult(sent.getValue(id).mutationId, true, 2, revision, null)
+            store.applyPushResults(listOf(result))
+        }
+        accept("entry-1", 2)
+        val changed = entries[1].copy(amountMinor = 456)
+        database.ledgerEntryDao().upsert(changed)
+        LocalSyncMutationRecorder(database, { NOW }) { "local-edit" }.record(changed)
+        accept("entry-2", 3)
+        val edit = store.listMutations(10).single { it.entityId == "entry-2" }
+        assertEquals(2L, edit.baseVersion)
+        assertEquals(456L, (edit.payload as LedgerSyncPayload.LedgerEntry).amountMinor)
+        store.applyPushResults(listOf(LedgerSyncMutationResult(edit.mutationId, true, 3, 4, null)))
+        database.ledgerEntryDao().upsert(localEntry("untracked"))
+        accept("entry-3", 5)
+        assertEquals("untracked", store.listMutations(10).single().entityId)
+    }
+
+    @Test
     fun remoteParentUpdatesPreserveExistingLedgerEntryReferences() = runBlocking {
         database.categoryDao().upsert(
             CategoryEntity("food", "旧分类", TransactionKind.EXPENSE, 9, false, NOW)
@@ -490,28 +518,7 @@ class LedgerSyncRemoteMergeTest {
         )
         database.ledgerBookDao().insert(localBook())
         database.ledgerEntryDao().upsert(
-            LedgerEntryEntity(
-                id = "entry-1",
-                ledgerBookId = "book-local",
-                paymentSource = PaymentSource.WECHAT,
-                originalCaptureSource = null,
-                entryOrigin = EntryOrigin.MANUAL,
-                originPendingEntryId = null,
-                flowDirection = FlowDirection.OUTFLOW,
-                transactionKind = TransactionKind.EXPENSE,
-                amountMinor = 100,
-                currency = "CNY",
-                merchantTitle = "保留引用",
-                transactionTimeEpochMillis = NOW,
-                categoryId = "food",
-                fundingAccountId = fundingId,
-                note = null,
-                evidenceSummary = null,
-                parsedFieldsText = null,
-                confirmedAtEpochMillis = NOW,
-                updatedAtEpochMillis = NOW,
-                deletedAtEpochMillis = null
-            )
+            localEntry("entry-1", "food", fundingId)
         )
 
         store.applyRemote(
@@ -606,6 +613,29 @@ class LedgerSyncRemoteMergeTest {
         assertNull(database.ledgerEntryDao().getById("entry-1"))
         assertTrue(database.ledgerSyncDao().getMetadata("LEDGER_ENTRY", "entry-1")?.deleted == true)
     }
+
+    private fun localEntry(id: String, categoryId: String? = null, fundingId: Long? = null) = LedgerEntryEntity(
+        id = id,
+        ledgerBookId = "book-local",
+        paymentSource = PaymentSource.WECHAT,
+        originalCaptureSource = null,
+        entryOrigin = EntryOrigin.MANUAL,
+        originPendingEntryId = null,
+        flowDirection = FlowDirection.OUTFLOW,
+        transactionKind = TransactionKind.EXPENSE,
+        amountMinor = 100,
+        currency = "CNY",
+        merchantTitle = "保留引用",
+        transactionTimeEpochMillis = NOW,
+        categoryId = categoryId,
+        fundingAccountId = fundingId,
+        note = null,
+        evidenceSummary = null,
+        parsedFieldsText = null,
+        confirmedAtEpochMillis = NOW,
+        updatedAtEpochMillis = NOW,
+        deletedAtEpochMillis = null
+    )
 
     private fun localBook() = LedgerBookEntity("book-local", "本机账本", NOW)
 

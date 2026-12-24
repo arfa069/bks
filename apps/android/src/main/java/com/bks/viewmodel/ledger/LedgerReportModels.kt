@@ -28,37 +28,62 @@ data class LedgerReportUiModel(
 )
 
 fun buildLedgerReportUiModel(entries: List<LedgerEntryUiModel>): LedgerReportUiModel {
-    val anchorMonthKey = latestCashFlowMonthKey(entries) ?: return LedgerReportUiModel()
-    val summary = monthlySummary(entries, anchorMonthKey)
+    val months = aggregateCashFlow(entries)
+    val anchor = months.keys.maxOrNull() ?: return LedgerReportUiModel()
+    val anchorMonthKey = anchor.toString()
     val categoryTotals = categoryExpenseTotals(entries, anchorMonthKey)
     return LedgerReportUiModel(
         anchorMonthKey = anchorMonthKey,
-        summary = summary,
+        summary = months.getValue(anchor).summary(),
         categoryTotals = categoryTotals,
         categorySlices = categoryShareSlices(categoryTotals),
-        cashFlowTotals = monthlyCashFlowRange(entries, anchorMonthKey)
+        cashFlowTotals = months.range(anchor, radius = 3)
     )
 }
 
-fun monthlySummary(entries: List<LedgerEntryUiModel>, monthKey: String): MonthlySummary {
-    val currentMonthEntries = entries.filter { it.isActive() && it.monthKey == monthKey }
-    val expense = currentMonthEntries.filter { it.flowType == LedgerFlowType.EXPENSE }.sumOf { it.amountMinor }
-    val income = currentMonthEntries.filter { it.flowType == LedgerFlowType.INCOME }.sumOf { it.amountMinor }
-    return MonthlySummary(expense, income, income - expense)
+private class CashFlow {
+    var expense = 0L
+    var income = 0L
+
+    fun add(entry: LedgerEntryUiModel) {
+        when (entry.flowType) {
+            LedgerFlowType.EXPENSE -> expense += entry.amountMinor
+            LedgerFlowType.INCOME -> income += entry.amountMinor
+            LedgerFlowType.NEUTRAL -> Unit
+        }
+    }
+
+    fun summary() = MonthlySummary(expense, income, income - expense)
 }
 
-fun categoryExpenseTotals(entries: List<LedgerEntryUiModel>, monthKey: String): List<CategoryTotal> = entries
-    .filter { it.isActive() && it.monthKey == monthKey && it.flowType == LedgerFlowType.EXPENSE }
-    .groupBy { it.category }
-    .map { (category, values) -> CategoryTotal(category, values.sumOf { it.amountMinor }) }
-    .sortedByDescending { it.amountMinor }
+private fun aggregateCashFlow(entries: List<LedgerEntryUiModel>): Map<YearMonth, CashFlow> {
+    val months = hashMapOf<String, CashFlow>()
+    for (entry in entries) {
+        if (entry.isActiveCashFlow()) months.getOrPut(entry.monthKey) { CashFlow() }.add(entry)
+    }
+    return months.mapKeys { YearMonth.parse(it.key) }
+}
 
-fun latestCashFlowMonthKey(entries: List<LedgerEntryUiModel>): String? = entries
-    .asSequence()
-    .filter { it.isActiveCashFlow() }
-    .map { YearMonth.parse(it.monthKey) }
-    .maxOrNull()
-    ?.toString()
+fun monthlySummary(entries: List<LedgerEntryUiModel>, monthKey: String): MonthlySummary {
+    val totals = CashFlow()
+    for (entry in entries) {
+        if (entry.deletedAtEpochMillis == null && entry.monthKey == monthKey) totals.add(entry)
+    }
+    return totals.summary()
+}
+
+fun categoryExpenseTotals(entries: List<LedgerEntryUiModel>, monthKey: String): List<CategoryTotal> {
+    val totals = linkedMapOf<String, Long>()
+    for (entry in entries) {
+        if (entry.deletedAtEpochMillis == null && entry.monthKey == monthKey && entry.flowType == LedgerFlowType.EXPENSE) {
+            totals[entry.category] = (totals[entry.category] ?: 0L) + entry.amountMinor
+        }
+    }
+    return totals.map { (category, amount) -> CategoryTotal(category, amount) }.sortedByDescending { it.amountMinor }
+}
+
+fun latestCashFlowMonthKey(entries: List<LedgerEntryUiModel>): String? =
+    aggregateCashFlow(entries).keys.maxOrNull()?.toString()
 
 fun monthlyCashFlowRange(
     entries: List<LedgerEntryUiModel>,
@@ -67,19 +92,15 @@ fun monthlyCashFlowRange(
 ): List<MonthlyCashFlowTotal> {
     require(radius >= 0) { "radius must be non-negative" }
     val anchorMonth = YearMonth.parse(anchorMonthKey)
-    val entriesByMonth = entries.asSequence()
-        .filter { it.isActiveCashFlow() }
-        .groupBy { YearMonth.parse(it.monthKey) }
-    return (-radius..radius).map { offset ->
-        val month = anchorMonth.plusMonths(offset.toLong())
-        val monthEntries = entriesByMonth[month].orEmpty()
-        MonthlyCashFlowTotal(
-            month.toString(),
-            monthEntries.filter { it.flowType == LedgerFlowType.EXPENSE }.sumOf { it.amountMinor },
-            monthEntries.filter { it.flowType == LedgerFlowType.INCOME }.sumOf { it.amountMinor }
-        )
-    }
+    return aggregateCashFlow(entries).range(anchorMonth, radius)
 }
+
+private fun Map<YearMonth, CashFlow>.range(anchor: YearMonth, radius: Int): List<MonthlyCashFlowTotal> =
+    (-radius..radius).map { offset ->
+        val month = anchor.plusMonths(offset.toLong())
+        val totals = this[month]
+        MonthlyCashFlowTotal(month.toString(), totals?.expense ?: 0L, totals?.income ?: 0L)
+    }
 
 fun categoryShareSlices(
     totals: List<CategoryTotal>,
@@ -117,7 +138,5 @@ fun categoryShareSlices(
 fun latestMonthKey(entries: List<LedgerEntryUiModel>): String =
     entries.maxOfOrNull { it.monthKey } ?: "2026-07"
 
-private fun LedgerEntryUiModel.isActive(): Boolean = deletedAtEpochMillis == null
-
 private fun LedgerEntryUiModel.isActiveCashFlow(): Boolean =
-    isActive() && flowType != LedgerFlowType.NEUTRAL
+    deletedAtEpochMillis == null && flowType != LedgerFlowType.NEUTRAL

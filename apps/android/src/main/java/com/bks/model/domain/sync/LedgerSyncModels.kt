@@ -188,6 +188,7 @@ interface LedgerSyncLocalStateRepository {
 
 interface LedgerSyncMutationStore {
     suspend fun listMutations(limit: Int): List<LedgerSyncMutation>
+    /** Apply acknowledgements and reconcile newer local changes before the next batch. */
     suspend fun applyPushResults(results: List<LedgerSyncMutationResult>)
     suspend fun applyRemote(records: List<LedgerSyncRecord>, conflicts: List<LedgerSyncConflict>)
     suspend fun resolved(record: LedgerSyncRecord, conflictId: String, choice: LedgerSyncConflictChoice)

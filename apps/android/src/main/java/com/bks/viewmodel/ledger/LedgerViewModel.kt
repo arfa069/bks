@@ -19,7 +19,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.stateIn
+import java.time.ZoneId
 import kotlinx.coroutines.launch
 
 @Suppress("TooManyFunctions")
@@ -38,12 +41,17 @@ internal class LedgerViewModel(
         repositoryState,
         localDataReplacementInFlight
     ) { state, replacementInFlight ->
-        if (replacementInFlight) {
-            LedgerUiState(localDataReplacementInFlight = true)
-        } else {
-            state.toUiState()
-        }
+        state.takeUnless { replacementInFlight }
     }
+        .runningFold(LedgerProjection()) { previous, snapshot ->
+            if (snapshot == null) {
+                LedgerProjection(ui = LedgerUiState(localDataReplacementInFlight = true))
+            } else {
+                val zone = ZoneId.systemDefault()
+                LedgerProjection(snapshot, zone, snapshot.toUiState(zone, previous))
+            }
+        }
+        .map { it.ui }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
@@ -186,11 +194,27 @@ internal class LedgerViewModel(
 
 private const val LOCAL_DATA_REPLACEMENT_MESSAGE = "本机数据正在删除，请稍后重试"
 
-private fun LedgerSnapshot.toUiState(): LedgerUiState {
-    val mappedEntries = ledgerEntries.map { it.toLedgerEntryUiModel() }
+// Room keeps the entry lists when only settings or reference data change.
+// Retain one projection per collector and discard it during data replacement.
+private class LedgerProjection(
+    val snapshot: LedgerSnapshot? = null,
+    val zone: ZoneId? = null,
+    val ui: LedgerUiState = LedgerUiState()
+)
+
+private fun LedgerSnapshot.toUiState(
+    zone: ZoneId = ZoneId.systemDefault(),
+    previous: LedgerProjection = LedgerProjection()
+): LedgerUiState {
+    val sameZone = previous.zone == zone
+    val reuseActive = sameZone && ledgerEntries === previous.snapshot?.ledgerEntries
+    val reuseDeleted = sameZone && deletedLedgerEntries === previous.snapshot?.deletedLedgerEntries
+    val mappedEntries = if (reuseActive) previous.ui.entries else ledgerEntries.map { it.toLedgerEntryUiModel(zone) }
     return LedgerUiState(
         entries = mappedEntries,
-        deletedEntries = deletedLedgerEntries.map { it.toLedgerEntryUiModel() },
+        deletedEntries = if (reuseDeleted) previous.ui.deletedEntries else {
+            deletedLedgerEntries.map { it.toLedgerEntryUiModel(zone) }
+        },
         categories = categories.map { it.toLedgerCategoryUiModel() },
         fundingAccounts = fundingAccounts.map { it.toFundingAccountUiModel() },
         ledgerBooks = ledgerBooks.map { ledgerBook ->
@@ -205,6 +229,6 @@ private fun LedgerSnapshot.toUiState(): LedgerUiState {
         activeLedgerBookId = activeLedgerBook?.id,
         activeLedgerName = activeLedgerBook?.name ?: DEFAULT_LEDGER_NAME,
         defaultFundingAccountSyncId = defaultFundingAccountSyncId,
-        report = buildLedgerReportUiModel(mappedEntries)
+        report = if (reuseActive) previous.ui.report else buildLedgerReportUiModel(mappedEntries)
     )
 }

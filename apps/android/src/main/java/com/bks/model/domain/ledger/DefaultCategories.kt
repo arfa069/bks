@@ -64,7 +64,9 @@ object DefaultCategories {
         )
     }
 
-    fun nameForId(id: String): String? = definitions.firstOrNull { it.id == id }?.displayName
+    private val displayNames = definitions.associate { it.id to it.displayName }
+
+    fun nameForId(id: String): String? = displayNames[id]
 
     fun idForName(name: String, kind: TransactionKind? = null): String? {
         val normalizedName = when (name.trim()) {

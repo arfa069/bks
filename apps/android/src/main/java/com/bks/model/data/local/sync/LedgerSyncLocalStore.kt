@@ -63,13 +63,7 @@ class LedgerSyncLocalStore(
     override suspend fun currentState(): LedgerSyncLocalState =
         (database.ledgerSyncDao().getState() ?: AccountSyncStateEntity()).toDomain()
 
-    override suspend fun formalRecordCount(): Int = database.withTransaction {
-        database.categoryDao().getAllCategories().size +
-            database.fundingAccountDao().getAllFundingAccounts().size +
-            database.ledgerBookDao().getAll().size +
-            database.ledgerEntryDao().listAllLedgerEntries().size +
-            database.categorizationRuleDao().listRules().size
-    }
+    override suspend fun formalRecordCount(): Int = database.ledgerSyncDao().formalRecordCount()
 
     override suspend fun pendingMutationCount(): Int = database.ledgerSyncDao().outboxCount()
 

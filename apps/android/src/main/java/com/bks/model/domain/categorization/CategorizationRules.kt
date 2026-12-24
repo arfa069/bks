@@ -12,7 +12,15 @@ data class CategorizationRule(
     val priority: Int = 0,
     val enabled: Boolean = true,
     val updatedAtEpochMillis: Long = 0
-)
+) {
+    private val keywords by lazy {
+        merchantContains.split(',').mapTo(linkedSetOf(), String::normalizedCondition).apply { remove("") }
+    }
+
+    internal fun matches(normalizedTitle: String): Boolean = keywords.any { normalizedTitle.contains(it) }
+
+    internal fun hasSameConditions(other: CategorizationRule): Boolean = keywords == other.keywords
+}
 
 typealias CategorizationRulesUpdate =
     (List<CategorizationRule>) -> List<CategorizationRule>
@@ -45,25 +53,20 @@ data class CategorizationSuggestion(
     val category: String
 )
 
+private val suggestionOrder = compareBy<CategorizationRule> { it.isUnmodifiedBuiltInRule() }
+    .thenByDescending { it.priority }
+    .thenByDescending { it.updatedAtEpochMillis }
+
 fun suggestCategory(
     rules: List<CategorizationRule>,
     transaction: CategorizationTransaction
-): CategorizationSuggestion? = rules
-    .asSequence()
-    .filter { it.enabled && it.category.isNotBlank() }
-    .filter { it.matches(transaction) }
-    .sortedWith(
-        compareBy<CategorizationRule> { it.isUnmodifiedBuiltInRule() }
-            .thenByDescending { it.priority }
-            .thenByDescending { it.updatedAtEpochMillis }
-    )
-    .firstOrNull()
-    ?.let { rule ->
-        CategorizationSuggestion(
-            ruleId = rule.id,
-            category = rule.category
-        )
-    }
+): CategorizationSuggestion? {
+    val title = transaction.merchantTitle.normalizedCondition()
+    val rule = rules.asSequence()
+        .filter { it.enabled && it.category.isNotBlank() && it.matches(title) }
+        .minWithOrNull(suggestionOrder) ?: return null
+    return CategorizationSuggestion(ruleId = rule.id, category = rule.category)
+}
 
 fun PendingEntry.applyCategorizationSuggestion(
     rules: List<CategorizationRule>,
@@ -89,17 +92,6 @@ fun PendingEntry.applyCategorizationSuggestion(
     )
 }
 
-private fun CategorizationRule.matches(transaction: CategorizationTransaction): Boolean {
-    val normalizedMerchantTitle = transaction.merchantTitle.normalizedCondition()
-    return merchantContains.merchantKeywords().any { keyword ->
-        normalizedMerchantTitle.contains(keyword.normalizedCondition())
-    }
-}
-
-private fun CategorizationRule.hasSameConditions(other: CategorizationRule): Boolean =
-    merchantContains.normalizedMerchantKeywordSet() ==
-        other.merchantContains.normalizedMerchantKeywordSet()
-
 private fun CategorizationRule.isUnmodifiedBuiltInRule(): Boolean =
     id.startsWith(BUILT_IN_RULE_PREFIX) && updatedAtEpochMillis == 0L
 
@@ -110,9 +102,6 @@ private fun String.merchantKeywords(): List<String> = split(',')
     .map { keyword -> keyword.trim().replace(CONDITION_WHITESPACE_REGEX, " ") }
     .filter(String::isNotBlank)
     .distinctBy(String::normalizedCondition)
-
-private fun String.normalizedMerchantKeywordSet(): Set<String> =
-    merchantKeywords().mapTo(linkedSetOf(), String::normalizedCondition)
 
 private fun String.normalizedCondition(): String =
     trim().replace(CONDITION_WHITESPACE_REGEX, " ").lowercase()
