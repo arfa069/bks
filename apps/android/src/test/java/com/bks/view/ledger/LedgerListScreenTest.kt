@@ -31,6 +31,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.YearMonth
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -70,6 +71,23 @@ class LedgerListScreenTest {
         composeRule.onNodeWithTag(LedgerTestTags.ENTRY_LIST).performScrollToIndex(3)
         composeRule.onNodeWithText("来源").assertIsDisplayed()
         composeRule.onNodeWithText("分类").assertIsDisplayed()
+    }
+
+    @Test
+    fun emptyLedgerShowsCurrentMonthOnOpenAndAfterLastEntryIsRemoved() {
+        var entries by mutableStateOf(emptyList<LedgerEntryUiModel>())
+        composeRule.setContent { LedgerScreen(entries = entries) }
+
+        composeRule.onNodeWithText("${YearMonth.now()} 明细").assertIsDisplayed()
+
+        val previousMonth = YearMonth.now().minusMonths(1).toString()
+        composeRule.runOnIdle {
+            entries = listOf(sampleEntries().first().copy(monthKey = previousMonth))
+        }
+        composeRule.onNodeWithText("$previousMonth 明细").assertIsDisplayed()
+
+        composeRule.runOnIdle { entries = emptyList() }
+        composeRule.onNodeWithText("${YearMonth.now()} 明细").assertIsDisplayed()
     }
 
     @Test

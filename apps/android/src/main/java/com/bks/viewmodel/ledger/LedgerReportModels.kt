@@ -136,7 +136,7 @@ fun categoryShareSlices(
 }
 
 fun latestMonthKey(entries: List<LedgerEntryUiModel>): String =
-    entries.maxOfOrNull { it.monthKey } ?: "2026-07"
+    entries.maxOfOrNull { it.monthKey } ?: YearMonth.now().toString()
 
 private fun LedgerEntryUiModel.isActiveCashFlow(): Boolean =
     deletedAtEpochMillis == null && flowType != LedgerFlowType.NEUTRAL
