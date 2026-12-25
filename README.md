@@ -27,6 +27,12 @@
 .\gradlew.bat build
 ```
 
+### Android CI 的 Robolectric 依赖
+
+CI 按 [SDK 校验清单](.github/robolectric/sdks.sha512) 缓存 Android API 29、34、35 的测试运行时。每次运行都校验 SHA-512，缺失或损坏的 JAR 由[准备脚本](.github/robolectric/prepare.sh)从 Maven Central 下载。重试后仍失败或校验不符时，脚本改用 Google 托管的 Maven Central 镜像。两个来源都不可用时，CI 在测试前报错。
+
+CI 中的 Robolectric 只读取已校验的目录。本地 Gradle 命令保持原有行为。升级 Robolectric 或增加测试 SDK 时，核对 `android-all-instrumented` 文件名和 Maven Central 提供的 SHA-512，更新清单即可切换缓存。
+
 ## 当前进度
 
 - Slice 0: 仓库、Android、后端、共享模块和四 Tab App Shell 已建立。
